@@ -299,3 +299,10 @@ GitHub Project Setup is licensed under the [Apache License 2.0](LICENSE).
 **Created and originally developed by [v-Kaefer](https://github.com/v-Kaefer).** The repository includes a [`NOTICE`](NOTICE) file carrying the project's attribution notice. Apache-2.0 requires distributed derivative works that include the relevant code to preserve applicable attribution notices from that NOTICE in a readable form.
 
 When `project_setup` is embedded into another repository by the installer, its license and attribution files are installed under `licenses/project_setup/` so the target repository can retain its own top-level licensing model while still preserving this project's notices.
+
+## Issue dependencies (optional)
+
+GPA validates explicit backlog dependsOn IDs, creates GitHub-native blocked-by
+relationships, and reconciles status:blocked plus a managed prerequisite
+section. Review dependencies sync --dry-run before enabling the workflow.
+See [dependency operations](docs/repo/dependencies.pt-BR.md).
