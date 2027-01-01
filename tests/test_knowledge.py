@@ -2,6 +2,7 @@ import argparse
 from contextlib import redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -117,7 +118,7 @@ class KnowledgeTests(unittest.TestCase):
 
         def git(*args):
             subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.org",
-                            "-c", "commit.gpgsign=false", *args], cwd=self.root, check=True, capture_output=True)
+                            "-c", "commit.gpgsign=false", *args], cwd=self.root, env=os.environ.copy(), check=True, capture_output=True)
 
         git("init")
         old = self.root / "src/cart/old file.py"

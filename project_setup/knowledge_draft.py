@@ -1,6 +1,7 @@
 """Reviewable, append-free documentation suggestions derived only from evidence."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -10,7 +11,7 @@ from .knowledge import diff_paths, safe_path, select_context
 
 def revision(root, ref):
     result = subprocess.run(["git", "rev-parse", "--verify", "--end-of-options", ref + "^{commit}"],
-                            cwd=root, capture_output=True)
+                            cwd=root, capture_output=True, env=os.environ.copy())
     value = result.stdout.decode("ascii").strip()
     if result.returncode or not re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", value):
         raise ValueError("Invalid local revision")

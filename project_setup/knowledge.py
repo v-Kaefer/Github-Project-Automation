@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 from fnmatch import fnmatchcase
 import json
+import os
+import ntpath
 from pathlib import Path, PureWindowsPath
 import re
 import stat
@@ -27,8 +29,10 @@ def normalize_path(path: str, *, glob: bool = False) -> str:
         raise ValueError("Expected a relative path string")
     parts = path.replace("\\", "/").split("/")
     for part in parts:
+        literal = part.replace("*", "x").replace("?", "x") if glob else part
+        reserved = ntpath.isreserved(literal) if hasattr(ntpath, "isreserved") else PureWindowsPath(literal).is_reserved()
         if (not part or part.endswith((" ", ".")) or part.casefold() == ".git"
-                or re.search(r'[\x00-\x1f<>:"|]', part) or PureWindowsPath(part).is_reserved()
+                or re.search(r'[\x00-\x1f<>:"|]', part) or reserved
                 or (not glob and ("*" in part or "?" in part))
                 or (glob and ("[" in part or "]" in part or ("**" in part and part != "**")))):
             raise ValueError(f"Invalid repository path or glob: {path!r}")
@@ -149,7 +153,7 @@ def select_context(root: Path, paths: Iterable[str]) -> dict:
 
 def diff_paths(root: Path, base: str, head: str = "HEAD") -> list[str]:
     def git(*args: str) -> bytes:
-        result = subprocess.run(["git", "--no-optional-locks", *args], cwd=root, capture_output=True)
+        result = subprocess.run(["git", "--no-optional-locks", *args], cwd=root, capture_output=True, env=os.environ.copy())
         if result.returncode:
             raise ValueError("Cannot resolve knowledge diff. Check repository and local commit refs.")
         return result.stdout

@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -24,7 +25,7 @@ class DraftTests(unittest.TestCase):
         self.commit()
 
     def git(self, *args):
-        subprocess.run(["git", *args], cwd=self.root, capture_output=True, check=True)
+        subprocess.run(["git", *args], cwd=self.root, env=os.environ.copy(), capture_output=True, check=True)
 
     def commit(self):
         self.git("add", ".")
