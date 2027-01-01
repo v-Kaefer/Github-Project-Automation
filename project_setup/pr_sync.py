@@ -124,15 +124,15 @@ def context_from_pull_request(pr: dict[str, Any], action: str = "") -> PullReque
     )
 
 
-def context_from_event(
+def resolve_pull_request_event(
     event: dict[str, Any],
     *,
     client: GitHubClient | None = None,
     repo: str | None = None,
-) -> PullRequestContext:
-    pr = event.get("pull_request")
-    if pr:
-        return context_from_pull_request(pr, event.get("action") or "")
+) -> dict[str, Any]:
+    """Resolve workflow_run once so both routing and writes use the verified PR."""
+    if event.get("pull_request"):
+        return event
 
     workflow_run = event.get("workflow_run")
     if workflow_run:
@@ -143,9 +143,19 @@ def context_from_event(
             raise RuntimeError("Unsupported workflow_run payload: no associated pull request")
         number = int(related_prs[0]["number"])
         live_pr = client.request_json("GET", f"{API_BASE}/repos/{repo}/pulls/{number}")
-        return context_from_pull_request(live_pr, "synchronize")
+        return {"pull_request": live_pr, "action": "synchronize"}
 
     raise RuntimeError("Unsupported event payload: expected pull_request or workflow_run")
+
+
+def context_from_event(
+    event: dict[str, Any],
+    *,
+    client: GitHubClient | None = None,
+    repo: str | None = None,
+) -> PullRequestContext:
+    resolved = resolve_pull_request_event(event, client=client, repo=repo)
+    return context_from_pull_request(resolved["pull_request"], resolved.get("action") or "")
 
 
 def linked_task_number(body: str) -> int | None:
@@ -159,7 +169,7 @@ def parent_issue_number(body: str) -> int | None:
 
 
 def is_same_repository(ctx: PullRequestContext, repo: str) -> bool:
-    return not ctx.head_repo or ctx.head_repo.casefold() == repo.casefold()
+    return bool(ctx.head_repo) and ctx.head_repo.casefold() == repo.casefold()
 
 
 def is_promotion_pull_request(ctx: PullRequestContext, config: dict[str, Any]) -> bool:
@@ -390,7 +400,7 @@ def sync_project_status(
     owner: str | None = None,
     dry_run: bool = False,
 ) -> str:
-    if not config.get("syncProject", True):
+    if not config.get("enabled", True) or not config.get("syncProject", True):
         return "disabled by configuration."
 
     project_owner = owner or split_repo(repo)[0]
@@ -436,7 +446,8 @@ def sync_project_status(
             str(status_field["id"]),
             selected,
         )
-    return f"synced to `{desired_status}` in Project v2 #{project_number}."
+    action = "would sync" if dry_run else "synced"
+    return f"{action} to `{desired_status}` in Project v2 #{project_number}."
 
 
 def project_number_from_value(value: int | None) -> int | None:
@@ -462,11 +473,10 @@ def apply_pr_sync(
     owner: str | None = None,
     dry_run: bool = False,
 ) -> int:
-    ctx = context_from_event(event, client=client, repo=repo)
-
     if not config.get("enabled", True):
         print("PR Sync is disabled by project_setup.json.")
         return 0
+    ctx = context_from_event(event, client=client, repo=repo)
     if not is_same_repository(ctx, repo):
         print("Skipping PR Sync for a fork pull request.")
         return 0

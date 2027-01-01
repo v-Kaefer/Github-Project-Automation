@@ -8,8 +8,9 @@ from unittest.mock import Mock, patch
 
 from project_setup.github import GitHubClient
 from project_setup.pr_project_sync import sync_pull_request_project_status
-from project_setup.pr_sync import PullRequestContext
+from project_setup.pr_sync import PullRequestContext, sync_project_status
 from project_setup.project_lookup import resolve_project_number
+from project_setup.promotion_sync import sync_promotion_project_status
 
 
 class PullRequestProjectSyncTests(unittest.TestCase):
@@ -89,10 +90,34 @@ class PullRequestProjectSyncTests(unittest.TestCase):
         add_item.assert_not_called()
         update_status.assert_called_once()
 
+    @patch.dict("os.environ", {"PROJECT_SETUP_OWNER_TYPE": ""})
+    def test_dry_run_notes_only_describe_the_plan(self):
+        field = {"id": "F", "name": "Status", "options": [{"id": "R", "name": "In review"}]}
+        for sync in (sync_pull_request_project_status, sync_promotion_project_status, sync_project_status):
+            with self.subTest(sync=sync.__name__):
+                client = Mock(spec=GitHubClient)
+                client.request_json.return_value = {"type": "Organization"}
+                client.graphql.side_effect = [
+                    {"organization": {"projectV2": {"id": "P"}}},
+                    {"node": {"fields": {"nodes": [field], "pageInfo": {"hasNextPage": False}}}},
+                    {"node": {"items": {"nodes": [], "pageInfo": {"hasNextPage": False}}}},
+                ]
+                context = [] if sync is sync_project_status else [self.context()]
+                note = sync(
+                    client, "owner/repo", *context, {"node_id": "NODE", "number": 73},
+                    6, "In review", {"syncProject": True}, dry_run=True,
+                )
+                self.assertIn("would", note.casefold())
+                self.assertNotIn("synced", note.casefold())
+                self.assertTrue(all(call.args[0].strip().startswith("query") for call in client.graphql.call_args_list))
+                self.assertTrue(all(call.args[0] == "GET" for call in client.request_json.call_args_list))
+
 
 class ProjectLookupTests(unittest.TestCase):
     def make_config(self) -> str:
-        directory = Path(tempfile.mkdtemp())
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        directory = Path(temporary.name)
         definition = directory / "project.json"
         definition.write_text(json.dumps({"name": "Project Delivery Board"}), encoding="utf-8")
         config = directory / "project_setup.json"
@@ -104,7 +129,7 @@ class ProjectLookupTests(unittest.TestCase):
         number, note = resolve_project_number(client, "owner/repo", 42, config_path=self.make_config())
         self.assertEqual(number, 42)
         self.assertEqual(note, "configured explicitly")
-        client.assert_not_called()
+        self.assertEqual(client.mock_calls, [])
 
     def test_unique_project_title_is_auto_discovered(self):
         client = Mock(spec=GitHubClient)

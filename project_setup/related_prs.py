@@ -11,7 +11,7 @@ from typing import Any
 import urllib.parse
 
 from .github import API_BASE, GitHubClient, require_client
-from .pr_sync import PullRequestContext, context_from_event, load_sync_config
+from .pr_sync import PullRequestContext, context_from_event, is_same_repository, load_sync_config
 
 
 RELATED_PRS_MARKER = "<!-- project-setup-related-prs -->"
@@ -532,8 +532,10 @@ def apply_promotion_sync(
     config_path: str | os.PathLike[str] = "project_setup.json",
     dry_run: bool = False,
 ) -> int:
+    if not load_sync_config(config_path).get("enabled", True):
+        return 0
     ctx = context_from_event(event, client=client, repo=repo)
-    if not is_promotion_context(ctx, config_path):
+    if not is_same_repository(ctx, repo) or not is_promotion_context(ctx, config_path):
         return 0
 
     config = load_related_prs_config(config_path)

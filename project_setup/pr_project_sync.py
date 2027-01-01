@@ -51,8 +51,9 @@ def sync_pull_request_project_status(
     *,
     owner: str | None = None,
     dry_run: bool = False,
+    label: str = "PR",
 ) -> str:
-    if not config.get("syncProject", True):
+    if not config.get("enabled", True) or not config.get("syncProject", True):
         return "disabled by configuration."
 
     project_owner = owner or split_repo(repo)[0]
@@ -77,20 +78,20 @@ def sync_pull_request_project_status(
 
     pr_node = str(pr_issue.get("node_id") or "")
     if not pr_node:
-        raise RuntimeError(f"PR #{ctx.number} has no GraphQL node id")
+        raise RuntimeError(f"{label} #{ctx.number} has no GraphQL node id")
 
     current_items = list_project_content_items(project_client, str(project["id"]))
     item_id = current_items.get(pr_node)
     if not item_id:
         if dry_run:
-            print(f"[DRY-RUN] Would add PR #{ctx.number} to Project v2 #{project_number}")
+            print(f"[DRY-RUN] Would add {label} #{ctx.number} to Project v2 #{project_number}")
             item_id = f"dry-run-pr-{ctx.number}"
         else:
             item_id = add_issue_to_project(project_client, str(project["id"]), pr_node)
 
     if dry_run:
         print(
-            f"[DRY-RUN] Would set PR #{ctx.number} `{field_name}` "
+            f"[DRY-RUN] Would set {label} #{ctx.number} `{field_name}` "
             f"to `{desired_status}` in Project v2 #{project_number}"
         )
     else:
@@ -101,4 +102,5 @@ def sync_pull_request_project_status(
             str(status_field["id"]),
             selected,
         )
-    return f"PR #{ctx.number} synced to `{desired_status}` in Project v2 #{project_number}."
+    action = "would sync" if dry_run else "synced"
+    return f"{label} #{ctx.number} {action} to `{desired_status}` in Project v2 #{project_number}."

@@ -4,20 +4,20 @@ from dataclasses import dataclass
 import os
 from typing import Any
 
-from .github import API_BASE, GitHubClient, split_repo
+from .github import API_BASE, GitHubClient
+from .pr_project_sync import sync_pull_request_project_status
 from .pr_sync import (
     PullRequestContext,
     add_assignees,
     context_from_event,
     is_permission_error,
+    is_same_repository,
     issue_assignee_logins,
     issue_label_names,
     issue_milestone_number,
     load_sync_config,
     project_status_for_context,
-    status_option_id,
 )
-from .project import add_issue_to_project, find_project, list_project_fields, update_single_select
 from .related_prs import (
     RELATED_PRS_MARKER,
     _promotion_link_marker,
@@ -160,39 +160,6 @@ def sync_promotion_native_metadata(
     return notes
 
 
-def list_project_content_items(client: GitHubClient, project_id: str) -> dict[str, str]:
-    query = """
-    query($project:ID!, $cursor:String) {
-      node(id:$project) {
-        ... on ProjectV2 {
-          items(first:100,after:$cursor) {
-            pageInfo { hasNextPage endCursor }
-            nodes {
-              id
-              content {
-                __typename
-                ... on Issue { id }
-                ... on PullRequest { id }
-              }
-            }
-          }
-        }
-      }
-    }
-    """
-    result: dict[str, str] = {}
-    cursor = None
-    while True:
-        page = client.graphql(query, {"project": project_id, "cursor": cursor})["node"]["items"]
-        for item in page["nodes"]:
-            content = item.get("content") or {}
-            if content.get("__typename") in {"Issue", "PullRequest"} and content.get("id"):
-                result[str(content["id"])] = str(item["id"])
-        if not page["pageInfo"]["hasNextPage"]:
-            return result
-        cursor = page["pageInfo"]["endCursor"]
-
-
 def sync_promotion_project_status(
     project_client: GitHubClient,
     repo: str,
@@ -205,55 +172,10 @@ def sync_promotion_project_status(
     owner: str | None = None,
     dry_run: bool = False,
 ) -> str:
-    if not config.get("syncProject", True):
-        return "disabled by configuration."
-
-    project_owner = owner or split_repo(repo)[0]
-    project = find_project(project_client, project_owner, project_number)
-    fields = {
-        str(field["name"]): field
-        for field in list_project_fields(project_client, str(project["id"]))
-        if field and field.get("name")
-    }
-    field_name = str(config.get("projectStatusField") or "Status")
-    status_field = fields.get(field_name)
-    if not status_field:
-        raise RuntimeError(f"Project field `{field_name}` was not found")
-
-    selected = status_option_id(status_field, desired_status)
-    if not selected:
-        available = ", ".join(str(item.get("name")) for item in status_field.get("options", []))
-        raise RuntimeError(
-            f"Project status option `{desired_status}` was not found in `{field_name}`. "
-            f"Available options: {available or '(none)'}"
-        )
-
-    pr_node = str(pr_issue.get("node_id") or "")
-    if not pr_node:
-        raise RuntimeError(f"Promotion PR #{ctx.number} has no GraphQL node id")
-    current_items = list_project_content_items(project_client, str(project["id"]))
-    item_id = current_items.get(pr_node)
-    if not item_id:
-        if dry_run:
-            print(f"[DRY-RUN] Would add promotion PR #{ctx.number} to Project v2 #{project_number}")
-            item_id = f"dry-run-pr-{ctx.number}"
-        else:
-            item_id = add_issue_to_project(project_client, str(project["id"]), pr_node)
-
-    if dry_run:
-        print(
-            f"[DRY-RUN] Would set promotion PR #{ctx.number} `{field_name}` "
-            f"to `{desired_status}` in Project v2 #{project_number}"
-        )
-    else:
-        update_single_select(
-            project_client,
-            str(project["id"]),
-            str(item_id),
-            str(status_field["id"]),
-            selected,
-        )
-    return f"promotion PR synced to `{desired_status}` in Project v2 #{project_number}."
+    return sync_pull_request_project_status(
+        project_client, repo, ctx, pr_issue, project_number, desired_status, config,
+        owner=owner, dry_run=dry_run, label="promotion PR",
+    )
 
 
 def _render_summary(
@@ -294,8 +216,11 @@ def apply_promotion_sync(
     owner: str | None = None,
     dry_run: bool = False,
 ) -> int:
+    sync_config = load_sync_config(config_path)
+    if not sync_config.get("enabled", True):
+        return 0
     ctx = context_from_event(event, client=client, repo=repo)
-    if not is_promotion_context(ctx, config_path):
+    if not is_same_repository(ctx, repo) or not is_promotion_context(ctx, config_path):
         return 0
 
     related_config = load_related_prs_config(config_path)
@@ -307,7 +232,6 @@ def apply_promotion_sync(
         print(f"Promotion Sync: PR #{ctx.number} has no Related PRs context.")
         return 1
 
-    sync_config = load_sync_config(config_path)
     related_items = [client.get_issue(repo, number) for number in related_numbers]
     metadata = aggregate_promotion_metadata(
         related_items,

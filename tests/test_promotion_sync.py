@@ -173,11 +173,11 @@ class PromotionNativeSyncTests(unittest.TestCase):
         }
 
         with (
-            patch("project_setup.promotion_sync.find_project", return_value={"id": "PROJECT"}),
-            patch("project_setup.promotion_sync.list_project_fields", return_value=[status_field]),
-            patch("project_setup.promotion_sync.list_project_content_items", return_value={}),
-            patch("project_setup.promotion_sync.add_issue_to_project", return_value="ITEM") as add_item,
-            patch("project_setup.promotion_sync.update_single_select") as update_status,
+            patch("project_setup.pr_project_sync.find_project", return_value={"id": "PROJECT"}),
+            patch("project_setup.pr_project_sync.list_project_fields", return_value=[status_field]),
+            patch("project_setup.pr_project_sync.list_project_content_items", return_value={}),
+            patch("project_setup.pr_project_sync.add_issue_to_project", return_value="ITEM") as add_item,
+            patch("project_setup.pr_project_sync.update_single_select") as update_status,
         ):
             note = sync_promotion_project_status(
                 client,
@@ -192,7 +192,7 @@ class PromotionNativeSyncTests(unittest.TestCase):
 
         add_item.assert_called_once_with(client, "PROJECT", "PR_node_65")
         update_status.assert_called_once_with(client, "PROJECT", "ITEM", "FIELD_STATUS", "OPT_REVIEW")
-        self.assertIn("promotion PR synced", note)
+        self.assertIn("promotion PR #65 synced", note)
 
 
 class PromotionWorkflowContractTests(unittest.TestCase):

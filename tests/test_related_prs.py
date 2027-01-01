@@ -8,9 +8,11 @@ from unittest.mock import Mock, patch
 
 from project_setup.github import GitHubClient
 from project_setup.pr_sync import PullRequestContext
-from project_setup.pr_sync_router import apply_routed_pr_sync
+from project_setup.pr_sync_router import apply_routed_pr_sync, main as run_router
+from project_setup.promotion_sync import apply_promotion_sync
 from project_setup.related_prs import (
     DEFAULT_BRANCH_PATTERNS,
+    apply_promotion_sync as sync_backlinks,
     branch_matches,
     detect_related_prs,
     load_related_prs_config,
@@ -194,6 +196,104 @@ class RelatedPrDetectionTests(unittest.TestCase):
 
 
 class PrSyncRouterTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.config = Path(temporary.name) / "project_setup.json"
+        self.client = Mock(spec=GitHubClient)
+        self.project = Mock(spec=GitHubClient)
+
+    def event(self, head="feat/example", base="develop", repo="owner/repo"):
+        return {
+            "action": "opened",
+            "pull_request": {
+                "number": 54,
+                "body": "## Linked Issue\n- Closes #12\n## Related PRs\n- #53\n",
+                "base": {"ref": base},
+                "head": {"ref": head, "repo": {"full_name": repo}},
+            },
+        }
+
+    def route(self, event, **config):
+        self.config.write_text(json.dumps({"prAutomation": {"sync": config}}), encoding="utf-8")
+        return apply_routed_pr_sync(
+            self.client, "owner/repo", event, config_path=self.config,
+            project_client=self.project, project_number=42,
+        )
+
+    def test_disabled_sync_stops_before_implementation_promotion_or_workflow_lookup(self):
+        for event in (self.event(), self.event("Q.A", "main"), {"workflow_run": {"pull_requests": [{"number": 54}]}}):
+            with self.subTest(event=event):
+                self.assertEqual(self.route(event, enabled=False, syncProject=True), 0)
+                self.assertEqual(self.client.mock_calls, [])
+                self.assertEqual(self.project.mock_calls, [])
+
+    def test_disabled_cli_skips_credentials_and_project_discovery(self):
+        self.config.write_text('{"prAutomation":{"sync":{"enabled":false}}}', encoding="utf-8")
+        with (
+            patch("project_setup.pr_sync_router.require_client") as auth,
+            patch("project_setup.pr_sync_router.resolve_project_number") as lookup,
+        ):
+            result = run_router(["--repo", "owner/repo", "--config", str(self.config), "--event-path", "unused"])
+        self.assertEqual(result, 0)
+        auth.assert_not_called()
+        lookup.assert_not_called()
+
+    def test_disabled_project_sync_keeps_repository_metadata_only(self):
+        with patch("project_setup.pr_sync_router.apply_pr_sync", return_value=0) as implementation:
+            self.assertEqual(self.route(self.event(), enabled=True, syncProject=False), 0)
+        implementation.assert_called_once()
+        self.assertEqual(self.project.mock_calls, [])
+        self.assertEqual(self.client.mock_calls, [])
+
+    def test_cli_only_discovers_projects_for_trusted_enabled_events(self):
+        for head, enabled, expected in (("owner/repo", True, 1), ("fork/repo", True, 0), ("owner/repo", False, 0)):
+            with (
+                self.subTest(head=head, enabled=enabled),
+                patch("project_setup.pr_sync_router.require_client", return_value=self.client),
+                patch("project_setup.pr_sync_router.get_project_pat", return_value=None),
+                patch("project_setup.pr_sync_router.resolve_project_number", return_value=(42, "explicit")) as lookup,
+                patch("project_setup.pr_sync_router.apply_pr_sync", return_value=0) as apply,
+            ):
+                self.config.write_text(json.dumps({"prAutomation": {"sync": {"syncProject": enabled}}}), encoding="utf-8")
+                event = self.config.with_name("event.json")
+                event.write_text(json.dumps(self.event(repo=head)), encoding="utf-8")
+                result = run_router([
+                    "--repo", "owner/repo", "--config", str(self.config),
+                    "--event-path", str(event), "--project-number", "42",
+                ])
+                self.assertEqual(result, 0)
+                self.assertEqual(lookup.call_count, expected)
+                self.assertEqual(apply.call_count, int(head == "owner/repo"))
+
+    def test_workflow_routing_and_sync_use_the_same_verified_pull_request(self):
+        self.client.request_json.return_value = self.event()["pull_request"]
+        self.client.get_issue.side_effect = [{"number": 12}, {"number": 54}]
+        self.client.list_issue_comments.return_value = []
+        result = self.route(
+            {"workflow_run": {"pull_requests": [{"number": 54}]}},
+            syncProject=False, syncAssignees=False,
+        )
+        self.assertEqual(result, 0)
+        self.client.request_json.assert_called_once_with("GET", "https://api.github.com/repos/owner/repo/pulls/54")
+        self.client.create_issue_comment.assert_called_once()
+
+    def test_direct_promotion_commands_respect_disabled_sync(self):
+        self.config.write_text('{"prAutomation":{"sync":{"enabled":false}}}', encoding="utf-8")
+        for sync in (apply_promotion_sync, sync_backlinks):
+            with self.subTest(sync=sync.__module__):
+                self.assertEqual(sync(self.client, "owner/repo", self.event("Q.A", "main"), config_path=self.config), 0)
+                self.assertEqual(self.client.mock_calls, [])
+
+    def test_untrusted_or_missing_head_cannot_enter_promotion_sync(self):
+        for head_repo in ("fork/repo", ""):
+            with self.subTest(head_repo=head_repo):
+                event = self.event("Q.A", "main", repo=head_repo)
+                self.assertEqual(self.route(event), 0)
+                self.assertEqual(apply_promotion_sync(self.client, "owner/repo", event, config_path=self.config), 0)
+                self.assertEqual(self.client.mock_calls, [])
+                self.assertEqual(self.project.mock_calls, [])
+
     def test_promotion_routes_to_aggregate_sync_not_implementation_sync(self):
         event = {
             "action": "opened",
