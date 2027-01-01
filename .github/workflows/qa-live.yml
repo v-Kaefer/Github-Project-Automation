@@ -37,12 +37,18 @@ jobs:
         shell: bash
         env:
           EVENT_PR_NUMBER: ${{ github.event.pull_request.number }}
+          APPROVED_SHA: ${{ vars.QA_APPROVED_SHA }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           CHECKOUT_REF: ${{ inputs.checkout_ref }}
         run: |
           set -euo pipefail
+          if [[ ! "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ || "$APPROVED_SHA" != "$HEAD_SHA" ]]; then
+            echo "::error::Set QA_APPROVED_SHA in environment qa to the reviewed Q.A commit before live validation."
+            exit 1
+          fi
           if [[ "$GITHUB_EVENT_NAME" != "pull_request_target" ||
                 "$HEAD_REPO" != "$GITHUB_REPOSITORY" ||
                 "$HEAD_REF" != "Q.A" || "$BASE_REF" != "main" ||

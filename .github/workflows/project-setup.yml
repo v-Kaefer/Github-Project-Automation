@@ -69,7 +69,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           PROJECT_SETUP_AUTH: ${{ vars.PROJECT_SETUP_APP_ID != '' && 'app' || 'token' }}
           PROJECT_SETUP_TOKEN: ${{ steps.app-token.outputs.token }}
-          PROJECT_SETUP_PAT: ${{ vars.PROJECT_SETUP_APP_ID == '' && secrets.PROJECT_SETUP_PAT || '' }}
+          PROJECT_SETUP_PAT: ${{ !inputs.dry_run && vars.PROJECT_SETUP_APP_ID == '' && secrets.PROJECT_SETUP_PAT || '' }}
         run: |
           set -euo pipefail
           python -m compileall -q project_setup
@@ -78,7 +78,7 @@ jobs:
       - name: Require App token or PAT for live Project v2 creation
         if: ${{ inputs.run_project_creation && !inputs.dry_run }}
         env:
-          PROJECT_SETUP_PAT: ${{ vars.PROJECT_SETUP_APP_ID == '' && secrets.PROJECT_SETUP_PAT || '' }}
+          PROJECT_SETUP_PAT: ${{ !inputs.dry_run && vars.PROJECT_SETUP_APP_ID == '' && secrets.PROJECT_SETUP_PAT || '' }}
           PROJECT_SETUP_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
@@ -93,7 +93,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           PROJECT_SETUP_AUTH: ${{ vars.PROJECT_SETUP_APP_ID != '' && 'app' || 'token' }}
           PROJECT_SETUP_TOKEN: ${{ steps.app-token.outputs.token }}
-          PROJECT_SETUP_PAT: ${{ vars.PROJECT_SETUP_APP_ID == '' && secrets.PROJECT_SETUP_PAT || '' }}
+          PROJECT_SETUP_PAT: ${{ !inputs.dry_run && vars.PROJECT_SETUP_APP_ID == '' && secrets.PROJECT_SETUP_PAT || '' }}
         run: |
           set -euo pipefail
           args="--config project_setup.json"

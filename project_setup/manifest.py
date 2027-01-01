@@ -208,6 +208,9 @@ def resolve_ownership(config: dict, repository: str, project_id: str, field_id: 
     validate_manifest(config)
     if config.get("profile") != "aggregate":
         return None
+    # Reject invalid repository syntax before casefold can map Unicode aliases to ASCII.
+    if not isinstance(repository, str) or not re.fullmatch(REPOSITORY, repository):
+        return None
     aggregate = config["aggregate"]
     for source in aggregate["sources"]:
         if source["project"]["nodeId"] != project_id:

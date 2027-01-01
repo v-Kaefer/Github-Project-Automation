@@ -3,9 +3,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from pathlib import Path
 from typing import Any
 
+from .manifest import read_object
 from .github import API_BASE, GitHubClient, split_repo
 
 
@@ -16,7 +16,7 @@ SUPPORTED_RULE_TYPES = {
 
 
 def load_rulesets(path: str) -> list[dict[str, Any]]:
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    data = read_object(path)
     rulesets = data.get("rulesets") if isinstance(data, dict) else None
     if not isinstance(rulesets, list):
         raise ValueError("rulesets manifest must contain a rulesets list")
@@ -40,17 +40,19 @@ def load_rulesets(path: str) -> list[dict[str, Any]]:
 
 
 def _actor(client: GitHubClient, owner: str, actor: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(actor, dict):
+        raise ValueError("bypass actor must be an object")
     actor_type = actor.get("type")
     mode = actor.get("mode", "pull_request")
     if actor_type == "team":
         slug = actor.get("slug")
-        if not slug:
+        if not isinstance(slug, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", slug):
             raise ValueError("team bypass actor requires slug")
         item = client.request_json("GET", f"{API_BASE}/orgs/{owner}/teams/{slug}")
         return {"actor_id": item["id"], "actor_type": "Team", "bypass_mode": mode}
     if actor_type == "user":
         login = actor.get("login")
-        if not login:
+        if not isinstance(login, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", login):
             raise ValueError("user bypass actor requires login")
         item = client.request_json("GET", f"{API_BASE}/users/{login}")
         return {"actor_id": item["id"], "actor_type": "User", "bypass_mode": mode}
@@ -58,7 +60,7 @@ def _actor(client: GitHubClient, owner: str, actor: dict[str, Any]) -> dict[str,
         return {"actor_id": None, "actor_type": "OrganizationAdmin", "bypass_mode": mode}
     if actor_type == "repository_role":
         role_id = actor.get("id")
-        if role_id is None:
+        if type(role_id) is not int or role_id < 1:
             raise ValueError("repository_role bypass actor requires id")
         return {"actor_id": role_id, "actor_type": "RepositoryRole", "bypass_mode": mode}
     raise ValueError(f"unsupported bypass actor type: {actor_type}")
@@ -77,7 +79,20 @@ def desired_ruleset(client: GitHubClient, repo: str, definition: dict[str, Any])
 
 
 def _comparison(value: dict[str, Any]) -> dict[str, Any]:
-    return {key: value.get(key) for key in ("name", "target", "enforcement", "conditions", "rules", "bypass_actors")}
+    """Ignore collection order and API-added empty excludes, while retaining all rules and parameters."""
+    result = {key: value.get(key) for key in ("name", "target", "enforcement", "conditions", "rules", "bypass_actors")}
+    for key in ("rules", "bypass_actors"):
+        result[key] = sorted(result[key], key=lambda item: json.dumps(item, sort_keys=True))
+    conditions = dict(result["conditions"])
+    if isinstance(conditions.get("ref_name"), dict):
+        refs = dict(conditions["ref_name"])
+        refs.setdefault("exclude", [])
+        for key in ("include", "exclude"):
+            if isinstance(refs.get(key), list):
+                refs[key] = sorted(refs[key])
+        conditions["ref_name"] = refs
+    result["conditions"] = conditions
+    return result
 
 
 def plan_rulesets(client: GitHubClient, repo: str, path: str) -> tuple[str, list[tuple[str, dict[str, Any], int | None]]]:
