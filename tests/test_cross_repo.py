@@ -81,6 +81,8 @@ Resolves **#3**
         for body in ("<!-- Closes #1 -->", "> Closes #1", "`Closes #1`", "~~~\nFixes #1\n~~~",
                      "Closes https://github.com.evil/a/b/issues/7", "Fixes a/b#4evil",
                      "Fixes https://github.com/a/b/pull/7", "Fixes https://evil/a/b/issues/7",
+                     "Closes team/tasks#3,\n#4", "Fixes team/tasks#3 and\nteam/other#12",
+                     "Closes [#3](https://github.com/team/tasks/issues/3)",
                      "Closes [#2](https://github.com/team/tasks/issues/3)", "[Fixes #5](https://evil/)"):
             with self.subTest(body=body):
                 self.assertEqual(references(body, TARGET), [])

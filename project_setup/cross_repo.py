@@ -60,11 +60,13 @@ def references(body: str, repo: str) -> list[tuple[str, int]]:
                     return []
                 identity = (canonical_repo(ref[1] or ref[2] or local), int(ref[3]))
                 if link and (label := _REF.fullmatch(link[1])) and (
-                    canonical_repo(label[1] or label[2] or identity[0]), int(label[3])
+                    (label[1] or label[2] or local).lower(), int(label[3])
                 ) != identity:
                     return []  # deceptive link label
                 found[identity] = None
                 end = link.end() if link else ref.end()
+                if re.fullmatch(r"[>*_]*\s*(?:,|;|,\s*and|and)\s*", tail[end:], re.I):
+                    return []  # a continuation on the following line could change ownership
                 sep = re.match(r"[>*_]*\s*(?:,\s*(?:and\s+)?|and\s+|;\s*|\s+)", tail[end:], re.I)
                 if not sep:
                     break
