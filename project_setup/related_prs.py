@@ -10,6 +10,7 @@ import re
 from typing import Any
 import urllib.parse
 
+from .manifest import load_manifest
 from .github import API_BASE, GitHubClient, require_client
 from .pr_sync import PullRequestContext, context_from_event, is_same_repository, load_sync_config
 
@@ -64,7 +65,7 @@ class RelatedPrDetection:
 
 
 def load_project_config(path: str | os.PathLike[str] = "project_setup.json") -> dict[str, Any]:
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    return load_manifest(path, partial=True)
 
 
 def load_related_prs_config(path: str | os.PathLike[str] = "project_setup.json") -> dict[str, Any]:

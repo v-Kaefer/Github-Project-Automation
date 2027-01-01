@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 import platform
@@ -23,6 +24,7 @@ from .installer import PROFILE_FILES, install_repository
 from .issue_milestones import sync_issue_milestones
 from .issues import generate_issues
 from .labels import sync_labels
+from .manifest import describe, load_manifest, migrate, read_object, resolve_ownership
 from .milestones import sync_milestones
 from .project import (
     OWNER_TYPES,
@@ -65,11 +67,25 @@ def cmd_rulesets_apply(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_config(args: argparse.Namespace) -> int:
+    config = load_manifest(args.config)
+    if args.config_command == "validate":
+        print(describe(config))
+    elif args.config_command == "ownership":
+        match = resolve_ownership(config, args.repo, args.project_id, args.field_id)
+        print(json.dumps({"managed": match is not None, **(match or {})}, sort_keys=True))
+    else:
+        definition = read_object(args.aggregate_file) if args.aggregate_file else None
+        print(json.dumps(migrate(config, definition), indent=2))
+    return 0
+
+
 def cmd_init(args: argparse.Namespace) -> int:
     install_repository(
         args.target,
         source=args.source,
         profile=args.profile,
+        aggregate_file=args.aggregate_file,
         force=args.force,
         dry_run=args.dry_run,
     )
@@ -140,6 +156,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print("  Fix: correct project_setup.json and run `make doctor` again.")
         return 1
 
+    print(describe(config))
     for key in ("labelsFile", "milestonesFile", "projectDefinitionFile", "backlogManifestFile"):
         path = Path(config[key])
         exists = path.is_file()
@@ -150,10 +167,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             print(f"  Fix: create the file or update `{key}` in {config_path}.")
 
     defaults = config.get("defaults", {})
-    if defaults.get("runProjectCreation", False) and not project_pat:
+    app_available = token_source in ("github-app", "github-app-configured")
+    pat_available = project_pat and token_source != "github-app-missing"
+    if defaults.get("runProjectCreation", False) and not (app_available or pat_available):
         failures += 1
-        print("ERROR: runProjectCreation is enabled but PROJECT_SETUP_PAT is missing.")
-        print("  Fix: configure PROJECT_SETUP_PAT in .env or disable runProjectCreation until the token is ready.")
+        print("ERROR: runProjectCreation requires GitHub App credentials or PROJECT_SETUP_PAT.")
+        print("  Fix: configure the selected credential or disable runProjectCreation.")
 
     if failures:
         print(f"Doctor found {failures} blocking problem(s). No GitHub API changes were made.")
@@ -333,10 +352,28 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="project-setup", description="Set up and automate GitHub repositories")
     subcommands = parser.add_subparsers(dest="command", required=True)
 
+    config = subcommands.add_parser("config", help="Validate or migrate a manifest offline")
+    commands = config.add_subparsers(dest="config_command", required=True)
+    for name, help_text in (
+        ("validate", "Check structure and ownership"),
+        ("migrate", "Print upgraded JSON to stdout"),
+        ("ownership", "Resolve a source field without contacting GitHub"),
+    ):
+        command = commands.add_parser(name, help=help_text)
+        command.add_argument("--config", default=os.getenv("PROJECT_SETUP_CONFIG", "project_setup.json"))
+        if name == "migrate":
+            command.add_argument("--aggregate-file", help="Opt in using an explicit aggregate definition")
+        if name == "ownership":
+            command.add_argument("--repo", required=True)
+            command.add_argument("--project-id", required=True)
+            command.add_argument("--field-id", required=True)
+        command.set_defaults(func=cmd_config)
+
     init = subcommands.add_parser("init", help="Copy project setup tooling into a target repository")
     init.add_argument("--target", required=True)
     init.add_argument("--source")
     init.add_argument("--profile", choices=sorted(PROFILE_FILES), default="core")
+    init.add_argument("--aggregate-file", help="Required for the aggregate profile")
     init.add_argument("--force", action="store_true")
     add_execution_mode(init)
     init.set_defaults(func=cmd_init)

@@ -6,6 +6,7 @@ This guide maps the reusable configuration, workflows and operational documentat
 
 | Configuration | Purpose | Documentation |
 | --- | --- | --- |
+| `project_setup/manifest.schema.json` | Schema v1, profiles and field ownership | [Migration and ownership (pt-BR)](repo/manifest.pt-BR.md) |
 | `project_setup.json` | File paths, safe execution defaults, and `prAutomation.sync` policy | `docs/repo/project-setup-shared-tool.md`, `docs/repo/pr-sync.md`, `docs/repo/project-setup-runbook.pt-BR.md` |
 | `config/project/labels.json` | Label names, colors and descriptions | `docs/repo/project-board-policy.md` |
 | `config/project/milestones.json` | Milestone definitions | `docs/milestones/MILESTONE-TEMPLATE.md` |

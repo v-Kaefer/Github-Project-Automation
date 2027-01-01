@@ -1,4 +1,7 @@
 {
+  "$schema": "./project_setup/manifest.schema.json",
+  "schemaVersion": 1,
+  "profile": "core",
   "version": "0.2.2",
   "labelsFile": "config/project/labels.json",
   "milestonesFile": "config/project/milestones.json",

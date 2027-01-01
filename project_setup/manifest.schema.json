@@ -1,0 +1,406 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GPA setup manifest v1",
+  "description": "Use config validate for cross-source ownership, identity and type checks. Legacy manifests can be upgraded with config migrate.",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "profile": {
+      "enum": [
+        "core",
+        "aggregate"
+      ]
+    },
+    "labelsFile": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "milestonesFile": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "projectDefinitionFile": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "backlogManifestFile": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "defaults": {
+      "type": "object",
+      "properties": {
+        "dryRun": {
+          "type": "boolean"
+        },
+        "runLabels": {
+          "type": "boolean"
+        },
+        "runMilestones": {
+          "type": "boolean"
+        },
+        "runProjectCreation": {
+          "type": "boolean"
+        },
+        "runIssueGeneration": {
+          "type": "boolean"
+        },
+        "linkSubissues": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "prAutomation": {
+      "type": "object",
+      "properties": {
+        "sync": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "syncLabels": {
+              "type": "boolean"
+            },
+            "syncMilestone": {
+              "type": "boolean"
+            },
+            "syncAssignees": {
+              "type": "boolean"
+            },
+            "assignAuthorWhenTaskUnassigned": {
+              "type": "boolean"
+            },
+            "linkSubissues": {
+              "type": "boolean"
+            },
+            "syncProject": {
+              "type": "boolean"
+            },
+            "skipPromotionPullRequests": {
+              "type": "boolean"
+            }
+          }
+        },
+        "relatedPrs": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "includeBranchMatches": {
+              "type": "boolean"
+            },
+            "includeBodyReferences": {
+              "type": "boolean"
+            },
+            "inheritBodyReferences": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "governance": {
+      "type": "object",
+      "properties": {
+        "rulesetsFile": {
+          "type": "string",
+          "pattern": "\\S"
+        }
+      }
+    },
+    "aggregate": {
+      "$ref": "#/$defs/aggregate"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "secretName": {
+      "type": "string",
+      "pattern": "\\S"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "profile",
+    "labelsFile",
+    "milestonesFile",
+    "projectDefinitionFile",
+    "backlogManifestFile"
+  ],
+  "if": {
+    "properties": {
+      "profile": {
+        "const": "aggregate"
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "aggregate"
+    ]
+  },
+  "else": {
+    "not": {
+      "required": [
+        "aggregate"
+      ]
+    }
+  },
+  "$defs": {
+    "project": {
+      "type": "object",
+      "properties": {
+        "nodeId": {
+          "$ref": "#/$defs/id"
+        },
+        "owner": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9-]*$"
+        },
+        "number": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "nodeId",
+        "owner",
+        "number"
+      ],
+      "additionalProperties": false
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^\\S+$"
+    },
+    "field": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "type": {
+          "enum": [
+            "single_select",
+            "iteration",
+            "text",
+            "number",
+            "date"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "mapping": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/field"
+        },
+        "to": {
+          "$ref": "#/$defs/field"
+        },
+        "ownership": {
+          "const": "source"
+        },
+        "clear": {
+          "enum": [
+            "preserve",
+            "when_source_empty"
+          ]
+        },
+        "options": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/id"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/id"
+          }
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "ownership",
+        "clear"
+      ],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "properties": {
+            "from": {
+              "properties": {
+                "type": {
+                  "const": "single_select"
+                }
+              }
+            },
+            "to": {
+              "properties": {
+                "type": {
+                  "const": "single_select"
+                }
+              }
+            }
+          },
+          "required": [
+            "options"
+          ]
+        },
+        {
+          "properties": {
+            "from": {
+              "properties": {
+                "type": {
+                  "const": "iteration"
+                }
+              }
+            },
+            "to": {
+              "properties": {
+                "type": {
+                  "const": "iteration"
+                }
+              }
+            }
+          },
+          "required": [
+            "options"
+          ]
+        },
+        {
+          "properties": {
+            "from": {
+              "properties": {
+                "type": {
+                  "const": "text"
+                }
+              }
+            },
+            "to": {
+              "properties": {
+                "type": {
+                  "const": "text"
+                }
+              }
+            }
+          },
+          "not": {
+            "required": [
+              "options"
+            ]
+          }
+        },
+        {
+          "properties": {
+            "from": {
+              "properties": {
+                "type": {
+                  "const": "number"
+                }
+              }
+            },
+            "to": {
+              "properties": {
+                "type": {
+                  "const": "number"
+                }
+              }
+            }
+          },
+          "not": {
+            "required": [
+              "options"
+            ]
+          }
+        },
+        {
+          "properties": {
+            "from": {
+              "properties": {
+                "type": {
+                  "const": "date"
+                }
+              }
+            },
+            "to": {
+              "properties": {
+                "type": {
+                  "const": "date"
+                }
+              }
+            }
+          },
+          "not": {
+            "required": [
+              "options"
+            ]
+          }
+        }
+      ]
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "$ref": "#/$defs/project"
+        },
+        "repositories": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9-]*/(?!\\.{1,2}$)[a-zA-Z0-9_.-]+$"
+          },
+          "uniqueItems": true
+        },
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/mapping"
+          }
+        }
+      },
+      "required": [
+        "project",
+        "repositories",
+        "fields"
+      ],
+      "additionalProperties": false
+    },
+    "aggregate": {
+      "type": "object",
+      "properties": {
+        "destination": {
+          "$ref": "#/$defs/project"
+        },
+        "sources": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/source"
+          }
+        }
+      },
+      "required": [
+        "destination",
+        "sources"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

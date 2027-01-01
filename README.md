@@ -25,6 +25,15 @@ For Actions, store the numeric App ID in `PROJECT_SETUP_APP_ID` and the entire p
 
 If an AI assistant will perform or guide the setup, give it [`AI_SETUP_GUIDE.md`](AI_SETUP_GUIDE.md). That file tells the agent to inspect existing repository conventions before asking questions, pause at manual/credential/live checkpoints, re-verify user changes before continuing, and avoid duplicate resources.
 
+### Manifest profiles
+
+Run `python -m project_setup config validate` to inspect the manifest offline.
+Legacy configurations use `core`. Schema v1 supports an explicit `aggregate`
+profile for one-way ownership declarations. It suppresses legacy Project status
+writes in PR Sync. Projection to GitHub is pending. Review the
+[JSON Schema](project_setup/manifest.schema.json), [sample definition](config/project/aggregate.example.json)
+and [migration guide in Portuguese](docs/repo/manifest.pt-BR.md).
+
 ## 1. Overview
 
 GitHub Project Setup is designed to be copied into a target repository and then operated from that repository. The installed package remains readable and editable instead of depending on an opaque remote service.

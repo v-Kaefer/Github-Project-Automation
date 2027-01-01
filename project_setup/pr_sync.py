@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from .manifest import load_manifest
 from .github import (
     API_BASE,
     GitHubClient,
@@ -78,7 +79,7 @@ def load_event(path: str | os.PathLike[str]) -> dict[str, Any]:
 
 
 def load_sync_config(path: str | os.PathLike[str] = "project_setup.json") -> dict[str, Any]:
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    data = load_manifest(path, partial=True)
     configured = data.get("prAutomation", {}).get("sync", {})
     if configured is None:
         configured = {}
@@ -87,6 +88,9 @@ def load_sync_config(path: str | os.PathLike[str] = "project_setup.json") -> dic
 
     result = dict(DEFAULT_SYNC_CONFIG)
     result.update(configured)
+    # The aggregate is a projection. Legacy PR status writes cannot own its fields.
+    if data.get("profile") == "aggregate":
+        result["syncProject"] = False
 
     status = dict(DEFAULT_SYNC_CONFIG["projectStatus"])
     custom_status = configured.get("projectStatus", {})

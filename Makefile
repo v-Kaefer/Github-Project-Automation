@@ -38,6 +38,7 @@ OWNER_TYPE := $(ENV_OWNER_TYPE)
 endif
 
 PROFILE ?= core
+AGGREGATE_FLAG = $(if $(strip $(AGGREGATE_FILE)),--aggregate-file "$(AGGREGATE_FILE)",)
 PROJECT_TYPE ?=
 OWNER ?=
 FORCE ?= 0
@@ -127,6 +128,7 @@ dev-install:
 quality:
 	@echo "==> [1/3] Validating repository structure and committed files ($(REPOSITORY_MODE))"
 	$(PYTHON) scripts/validation/repo_quality.py
+	$(PYTHON) -B -m project_setup config validate --config project_setup.json
 
 compile:
 	@echo "==> [2/3] Compiling Python sources ($(REPOSITORY_MODE))"
@@ -157,11 +159,11 @@ discover:
 
 init:
 	$(call require_value,TARGET,set PROJECT_SETUP_TARGET in .env or use TARGET=../my-project)
-	$(PYTHON) -m project_setup init --target "$(TARGET)" --profile "$(PROFILE)" $(FORCE_FLAG) --live
+	$(PYTHON) -m project_setup init --target "$(TARGET)" --profile "$(PROFILE)" $(AGGREGATE_FLAG) $(FORCE_FLAG) --live
 
 init-dry:
 	$(call require_value,TARGET,set PROJECT_SETUP_TARGET in .env or use TARGET=../my-project)
-	$(PYTHON) -m project_setup init --target "$(TARGET)" --profile "$(PROFILE)" $(FORCE_FLAG) --dry-run
+	$(PYTHON) -m project_setup init --target "$(TARGET)" --profile "$(PROFILE)" $(AGGREGATE_FLAG) $(FORCE_FLAG) --dry-run
 
 plan:
 	$(call require_value,TARGET,set PROJECT_SETUP_TARGET in .env or use TARGET=../my-project)

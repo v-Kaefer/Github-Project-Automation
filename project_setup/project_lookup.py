@@ -5,13 +5,14 @@ import os
 from pathlib import Path
 from typing import Any
 
+from .manifest import load_manifest
 from .github import GitHubClient, split_repo
 from .project import resolve_owner_type
 
 
 def _project_definition_title(config_path: str | os.PathLike[str]) -> str | None:
     config_file = Path(config_path)
-    data = json.loads(config_file.read_text(encoding="utf-8"))
+    data = load_manifest(config_file, partial=True)
     definition_value = data.get("projectDefinitionFile")
     if not definition_value:
         return None

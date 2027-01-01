@@ -24,6 +24,9 @@ app = ["PyJWT[crypto]>=2.8"]
 project-setup = "project_setup.cli:main"
 project_setup = "project_setup.cli:main"
 
+[tool.setuptools.package-data]
+project_setup = ["manifest.schema.json"]
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["project_setup*"]
