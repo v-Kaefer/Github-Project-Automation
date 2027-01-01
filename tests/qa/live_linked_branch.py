@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import argparse
 import base64
-import os
 import re
 import time
 import urllib.parse
 
+from live_helpers import branch_sha, create_branch, delete_branch, sandbox_client
 from project_setup.github import API_BASE, GitHubClient
 from project_setup.linked_branch import create_linked_branch, manually_linked_pr_numbers
 
@@ -15,27 +15,6 @@ BRANCH_PREFIX = "qa/development/"
 ISSUE_PREFIX = "QA Development linkage "
 PR_PREFIX = "QA Development linked PR "
 TIMEOUT_SECONDS = 20.0
-
-
-def _ref_path(branch: str) -> str:
-    return urllib.parse.quote(f"heads/{branch}", safe="/")
-
-
-def _branch_sha(client: GitHubClient, repo: str, branch: str) -> str:
-    ref = client.request_json("GET", f"{API_BASE}/repos/{repo}/git/ref/{_ref_path(branch)}")
-    return str((ref.get("object") or {})["sha"])
-
-
-def _create_plain_branch(client: GitHubClient, repo: str, branch: str, sha: str) -> None:
-    client.request_json(
-        "POST",
-        f"{API_BASE}/repos/{repo}/git/refs",
-        {"ref": f"refs/heads/{branch}", "sha": sha},
-    )
-
-
-def _delete_branch(client: GitHubClient, repo: str, branch: str) -> None:
-    client.request_json("DELETE", f"{API_BASE}/repos/{repo}/git/refs/{_ref_path(branch)}")
 
 
 def _wait_for_development_link(
@@ -59,14 +38,7 @@ def main() -> int:
     parser.add_argument("--run-id", required=True)
     args = parser.parse_args()
 
-    source_repo = os.getenv("GITHUB_REPOSITORY", "").strip()
-    if args.repo.casefold() == source_repo.casefold():
-        raise SystemExit("Refusing Development linkage live test against the GPA source repository")
-    token = os.getenv("PROJECT_SETUP_PAT", "").strip()
-    if not token:
-        raise SystemExit("PROJECT_SETUP_PAT is required for linked-branch live validation")
-
-    client = GitHubClient(token)
+    client = sandbox_client(args.repo)
     suffix = re.sub(r"[^A-Za-z0-9_.-]+", "-", args.run_id).strip("-")[:36] or "manual"
     issue_number: int | None = None
     pr_number: int | None = None
@@ -77,11 +49,11 @@ def main() -> int:
     try:
         repository = client.request_json("GET", f"{API_BASE}/repos/{args.repo}")
         default_branch = str(repository["default_branch"])
-        root_sha = _branch_sha(client, args.repo, default_branch)
+        root_sha = branch_sha(client, args.repo, default_branch)
         base_branch = f"{BRANCH_PREFIX}base-{suffix}"
         head_branch = f"{BRANCH_PREFIX}head-{suffix}"
 
-        _create_plain_branch(client, args.repo, base_branch, root_sha)
+        create_branch(client, args.repo, base_branch, root_sha)
         created_branches.append(base_branch)
 
         issue = client.request_json(
@@ -146,7 +118,7 @@ def main() -> int:
             cleanup_errors.append(f"issue: {exc}")
     for branch in reversed(created_branches):
         try:
-            _delete_branch(client, args.repo, branch)
+            delete_branch(client, args.repo, branch)
         except Exception as exc:
             cleanup_errors.append(f"branch `{branch}`: {exc}")
 

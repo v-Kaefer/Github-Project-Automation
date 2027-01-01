@@ -44,15 +44,28 @@ def list_owner_projects(
     """
     projects: list[dict[str, Any]] = []
     cursor = None
+    seen_cursors: set[str] = set()
     while True:
         data = client.graphql(query, {"login": owner, "cursor": cursor})
-        node = data.get(resolved_type) or {}
-        page = node.get("projectsV2") or {"nodes": [], "pageInfo": {"hasNextPage": False}}
-        projects.extend(project for project in page.get("nodes", []) if project)
+        page = (data.get(resolved_type) or {}).get("projectsV2") or {}
+        nodes = page.get("nodes")
         page_info = page.get("pageInfo") or {}
-        if not page_info.get("hasNextPage"):
+        if (
+            not isinstance(page_info.get("hasNextPage"), bool)
+            or not isinstance(nodes, list)
+            or any(
+                not isinstance(project, dict) or not all(project.get(key) for key in ("id", "number", "title"))
+                for project in nodes
+            )
+        ):
+            raise RuntimeError(f"Incomplete Project v2 listing for {resolved_type} '{owner}'")
+        projects.extend(nodes)
+        if not page_info["hasNextPage"]:
             return projects
         cursor = page_info.get("endCursor")
+        if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
+            raise RuntimeError(f"Missing or repeated Project v2 cursor for {resolved_type} '{owner}'")
+        seen_cursors.add(cursor)
 
 
 def resolve_project_number(

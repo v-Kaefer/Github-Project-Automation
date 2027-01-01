@@ -3,17 +3,18 @@ from __future__ import annotations
 import argparse
 import base64
 import json
-import os
 from pathlib import Path
 import re
 import tempfile
 import time
 import urllib.parse
 
+from live_helpers import branch_sha, create_branch, delete_branch, delete_project, sandbox_client
 from project_setup.github import API_BASE, GitHubClient, GitHubRequestError, split_repo
 from project_setup.pr_sync import DEFAULT_SYNC_CONFIG, apply_pr_sync
 from project_setup.pr_sync_router import apply_routed_pr_sync
 from project_setup.project import create_project, ensure_fields, resolve_owner_type
+from project_setup.project_lookup import list_owner_projects
 
 
 QA_LABEL_MARKER = ":qa-promotion-"
@@ -25,77 +26,6 @@ QA_PROMOTION_PR_PREFIX = "QA Promotion aggregate "
 QA_BRANCH_PREFIX = "qa/promotion-sync/"
 PROJECT_READBACK_TIMEOUT_SECONDS = 20.0
 PROJECT_READBACK_INTERVAL_SECONDS = 1.0
-
-
-def require_sandbox(repo: str) -> None:
-    current_repo = os.getenv("GITHUB_REPOSITORY", "").strip()
-    if not repo:
-        raise SystemExit("QA_REPOSITORY is missing. Configure it in the `qa` Environment.")
-    if "/" not in repo:
-        raise SystemExit("QA_REPOSITORY must use owner/repository format.")
-    if current_repo and repo.casefold() == current_repo.casefold():
-        raise SystemExit("Refusing live Promotion Sync validation against the GPA source repository.")
-    if not os.getenv("PROJECT_SETUP_PAT", "").strip():
-        raise SystemExit("QA_PROJECT_SETUP_PAT is required for live Promotion Sync validation.")
-
-
-def list_projects(client: GitHubClient, owner: str, owner_type: str) -> list[dict]:
-    query = f"""
-    query($login:String!, $cursor:String) {{
-      {owner_type}(login:$login) {{
-        projectsV2(first:100, after:$cursor) {{
-          pageInfo {{ hasNextPage endCursor }}
-          nodes {{ id number title url }}
-        }}
-      }}
-    }}
-    """
-    projects: list[dict] = []
-    cursor = None
-    while True:
-        data = client.graphql(query, {"login": owner, "cursor": cursor})
-        node = data.get(owner_type)
-        if not node:
-            return projects
-        page = node["projectsV2"]
-        projects.extend(project for project in page["nodes"] if project)
-        if not page["pageInfo"]["hasNextPage"]:
-            return projects
-        cursor = page["pageInfo"]["endCursor"]
-
-
-def project_by_title(client: GitHubClient, owner: str, owner_type: str, title: str) -> dict | None:
-    return next((project for project in list_projects(client, owner, owner_type) if project.get("title") == title), None)
-
-
-def delete_project(client: GitHubClient, project_id: str) -> None:
-    mutation = """
-    mutation($project:ID!) {
-      deleteProjectV2(input:{projectId:$project}) { projectV2 { id } }
-    }
-    """
-    client.graphql(mutation, {"project": project_id})
-
-
-def encoded_ref(branch: str) -> str:
-    return urllib.parse.quote(f"heads/{branch}", safe="/")
-
-
-def branch_sha(client: GitHubClient, repo: str, branch: str) -> str:
-    ref = client.request_json("GET", f"{API_BASE}/repos/{repo}/git/ref/{encoded_ref(branch)}")
-    return str((ref.get("object") or {})["sha"])
-
-
-def create_branch(client: GitHubClient, repo: str, branch: str, sha: str) -> None:
-    client.request_json(
-        "POST",
-        f"{API_BASE}/repos/{repo}/git/refs",
-        {"ref": f"refs/heads/{branch}", "sha": sha},
-    )
-
-
-def delete_branch(client: GitHubClient, repo: str, branch: str) -> None:
-    client.request_json("DELETE", f"{API_BASE}/repos/{repo}/git/refs/{encoded_ref(branch)}")
 
 
 def create_marker_commit(client: GitHubClient, repo: str, branch: str, path: str, content: str, message: str) -> None:
@@ -195,7 +125,7 @@ def cleanup_stale_resources(client: GitHubClient, repo: str, owner: str, owner_t
         if str(issue.get("title") or "").startswith(QA_ISSUE_PREFIX):
             client.update_issue(repo, int(issue["number"]), {"state": "closed"})
 
-    for project in list_projects(client, owner, owner_type):
+    for project in list_owner_projects(client, owner, owner_type=owner_type):
         if str(project.get("title") or "").startswith(QA_PROJECT_PREFIX):
             delete_project(client, str(project["id"]))
 
@@ -214,11 +144,12 @@ def cleanup_stale_resources(client: GitHubClient, repo: str, owner: str, owner_t
     )
     for ref in refs if isinstance(refs, list) else []:
         name = str(ref.get("ref") or "")
-        if name.startswith("refs/heads/"):
+        if name.startswith(f"refs/heads/{QA_BRANCH_PREFIX}"):
             try:
                 delete_branch(client, repo, name.removeprefix("refs/heads/"))
-            except Exception:
-                pass
+            except GitHubRequestError as exc:
+                if exc.status != 404:
+                    raise
 
 
 def create_implementation(
@@ -284,8 +215,7 @@ def main() -> int:
     parser.add_argument("--run-id", required=True)
     args = parser.parse_args()
 
-    require_sandbox(args.repo)
-    client = GitHubClient(os.environ["PROJECT_SETUP_PAT"].strip())
+    client = sandbox_client(args.repo)
     owner, _ = split_repo(args.repo)
     owner_type = resolve_owner_type(client, owner)
     suffix = re.sub(r"[^A-Za-z0-9_.-]+", "-", args.run_id).strip("-")[:30] or "manual"
@@ -348,11 +278,8 @@ def main() -> int:
                 ),
                 encoding="utf-8",
             )
-            create_project(client, args.repo, str(project_definition), dry_run=False, owner_type=owner_type)
+            project = create_project(client, args.repo, str(project_definition), dry_run=False, owner_type=owner_type)
 
-        project = project_by_title(client, owner, owner_type, project_title)
-        if not project:
-            raise RuntimeError("Promotion Sync Q.A Project v2 creation verification failed")
         created_project_id = str(project["id"])
         created_project_number = int(project["number"])
         ensure_fields(

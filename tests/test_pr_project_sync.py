@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 from project_setup.github import GitHubClient
 from project_setup.pr_project_sync import sync_pull_request_project_status
 from project_setup.pr_sync import PullRequestContext, sync_project_status
-from project_setup.project_lookup import resolve_project_number
+from project_setup.project_lookup import list_owner_projects, resolve_project_number
 from project_setup.promotion_sync import sync_promotion_project_status
 
 
@@ -130,6 +130,34 @@ class ProjectLookupTests(unittest.TestCase):
         self.assertEqual(number, 42)
         self.assertEqual(note, "configured explicitly")
         self.assertEqual(client.mock_calls, [])
+
+    def test_lookup_rejects_partial_pages_and_repeated_cursors(self):
+        for page in (
+            None,
+            {"nodes": [], "pageInfo": {}},
+            {"nodes": [None], "pageInfo": {"hasNextPage": False}},
+            {"nodes": [], "pageInfo": {"hasNextPage": True, "endCursor": None}},
+            {"nodes": [], "pageInfo": {"hasNextPage": True, "endCursor": "same"}},
+        ):
+            with self.subTest(page=page):
+                client = Mock(spec=GitHubClient)
+                response = {"organization": {"projectsV2": page}}
+                client.graphql.side_effect = [response, response]
+                with self.assertRaisesRegex(RuntimeError, "Project"):
+                    list_owner_projects(client, "owner", owner_type="organization")
+
+    def test_lookup_checks_other_pages_for_duplicate_titles(self):
+        client = Mock(spec=GitHubClient)
+        client.graphql.side_effect = [
+            {"user": {"projectsV2": {
+                "nodes": [{"id": f"P{number}", "number": number, "title": "Project Delivery Board"}],
+                "pageInfo": {"hasNextPage": number == 1, "endCursor": "next"},
+            }}}
+            for number in (1, 2)
+        ]
+        with self.assertRaisesRegex(RuntimeError, "Multiple Project v2"):
+            resolve_project_number(client, "owner/repo", None, config_path=self.make_config(), owner_type="user")
+        self.assertEqual(client.graphql.call_args.args[1], {"login": "owner", "cursor": "next"})
 
     def test_unique_project_title_is_auto_discovered(self):
         client = Mock(spec=GitHubClient)

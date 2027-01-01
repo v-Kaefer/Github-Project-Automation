@@ -72,7 +72,7 @@ def create_project(
     definition_file: str,
     dry_run: bool = False,
     owner_type: str | None = None,
-) -> None:
+) -> dict | None:
     definition = load_project_definition(definition_file)
     owner = split_repo(repo)[0]
     configured_type = configured_owner_type(owner_type)
@@ -88,11 +88,24 @@ def create_project(
       createProjectV2(input:{ownerId:$owner,title:$title}) { projectV2 { id number title url } }
     }
     """
-    project = client.graphql(
+    response = client.graphql(
         mutation,
         {"owner": owner_node(client, owner, configured_type), "title": definition["name"]},
-    )["createProjectV2"]["projectV2"]
+    )
+    project = (response.get("createProjectV2") or {}).get("projectV2")
+    if (
+        not isinstance(project, dict)
+        or not isinstance(project.get("id"), str)
+        or not project["id"].strip()
+        or type(project.get("number")) is not int
+        or project["number"] < 1
+    ):
+        raise RuntimeError(
+            f"Could not confirm creation of Project v2 '{definition['name']}' for '{owner}'. "
+            "The response lacked an ID or number. Inspect the owner before retrying."
+        )
     print(json.dumps(project, ensure_ascii=False))
+    return project
 
 
 def find_project(
