@@ -77,9 +77,16 @@ python -m project_setup.linked_branch \
   --live
 ```
 
-The branch name is caller-controlled; GPA does not require `US-*` or any single naming convention. GitHub transfers the Linked Branch relationship to the pull request when that branch is used to open a PR, including a PR whose base is not the default branch.
+The branch name is caller-controlled. Live QA showed that GitHub does not always propagate a Linked Branch to the Development PR relationship when the PR targets a non-default base. After opening the PR, explicitly preview and link it:
 
-An already-created ordinary branch/PR cannot be retroactively converted into a Linked Branch through this helper; use GitHub's manual Development-link UI for an existing PR.
+```bash
+python -m project_setup.linked_branch --repo owner/repository --issue 123 \
+  --branch feat/issue-123-example --base develop --link-pr 456 --dry-run
+python -m project_setup.linked_branch --repo owner/repository --issue 123 \
+  --branch feat/issue-123-example --base develop --link-pr 456 --live
+```
+
+The live command verifies the open issue, exact same-repository head and base, and the native Linked Branch before adding a manual closing reference. An existing native relationship is a no-op; unrelated existing references or foreign PRs are refused. A linked PR can close its issue on merge to the default branch, so use only after reviewing the intended association. An ordinary branch cannot be retroactively converted to a native Linked Branch by this helper.
 
 ## Promotion Sync
 

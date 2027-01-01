@@ -78,9 +78,16 @@ python -m project_setup.linked_branch \
   --live
 ```
 
-O nome da branch é definido pelo usuário; o GPA não exige `US-*` nem uma convenção única. Quando essa branch é usada para abrir o PR, o GitHub transfere o vínculo da Linked Branch para o PR, inclusive quando a base do PR não é a branch default.
+O nome da branch é definido pelo usuário. O QA live demonstrou que o GitHub nem sempre transfere a Linked Branch para o vínculo Development de um PR cuja base não é a branch default. Após abrir o PR, visualize e confirme o vínculo explicitamente:
 
-Uma branch/PR comum que já exista não pode ser convertida retroativamente em Linked Branch por este helper; para PR existente, use o vínculo manual no campo Development da interface do GitHub.
+```bash
+python -m project_setup.linked_branch --repo owner/repository --issue 123 \
+  --branch feat/issue-123-exemplo --base develop --link-pr 456 --dry-run
+python -m project_setup.linked_branch --repo owner/repository --issue 123 \
+  --branch feat/issue-123-exemplo --base develop --link-pr 456 --live
+```
+
+A aplicação verifica a issue aberta, origem e destino exatos do mesmo repositório e a Linked Branch nativa antes de adicionar a referência manual. Um vínculo já existente não gera escrita; referências diferentes e PRs estrangeiros são recusados. O PR vinculado pode fechar a issue se mergeado na branch default, portanto revise a associação antes de aplicar. Este helper não converte uma branch comum existente em Linked Branch.
 
 ## Promotion Sync
 

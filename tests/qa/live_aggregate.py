@@ -10,6 +10,7 @@ import argparse
 import os
 from pathlib import Path
 import re
+import time
 import uuid
 import sys
 
@@ -87,6 +88,20 @@ def assign(board, project, item, node, key, before, after):
     board.assign(project, item, node, {"field": key, "kind": "text", "before": before, "after": after})
 
 
+READBACK_DELAYS = (0, 1, 2, 4, 4, 4, 4)
+
+
+def wait_readback(read, predicate, failure):
+    """Bounded read-only convergence; never replay a successful mutation."""
+    for delay in READBACK_DELAYS:
+        if delay:
+            time.sleep(delay)
+        value = read()
+        if predicate(value):
+            return value
+    raise RuntimeError(failure)
+
+
 def exercise(client, verified, run_id, created):
     owner = verified[0][0].split("/")[0]
     plans = [create_board(client, owner, f"QA aggregate {run_id} {role}", created)
@@ -104,6 +119,9 @@ def exercise(client, verified, run_id, created):
         item = board.add(source_id, node)
         value = f"source-{index}"
         assign(board, source_id, item, node, key, None, value)
+        wait_readback(lambda: board.items(source_id, node),
+                      lambda rows: rows.get(node, {}).get("values", {}).get(key) == value,
+                      "Source field readback failed")
         originals[node] = (source_id, item, key, value)
         source_specs.append({"project": source, "repositories": [repo], "fields": [{
             "from": {"id": key, "type": "text"}, "to": {"id": dest_field, "type": "text"},
@@ -116,29 +134,40 @@ def exercise(client, verified, run_id, created):
     applied = reconcile(config, board, confirm=preview["plan_id"])
     if applied["writes"] != 4:
         raise RuntimeError("Expected two memberships and two field writes")
-    rows = board.items(target_id)
-    if set(rows) != set(originals) or any(rows[node]["values"].get(dest_field) != row[3]
-                                          for node, row in originals.items()):
-        raise RuntimeError("Aggregate readback failed")
+    rows = wait_readback(lambda: board.items(target_id),
+                         lambda rows: set(rows) == set(originals) and all(
+                             rows[node]["values"].get(dest_field) == row[3] for node, row in originals.items()),
+                         "Aggregate readback failed")
     node = verified[0][1]
     target_item = rows[node]["id"]
     assign(board, target_id, target_item, node, manual, None, "human-preserved")
+    wait_readback(lambda: board.items(target_id, node),
+                  lambda rows: rows.get(node, {}).get("values", {}).get(manual) == "human-preserved",
+                  "Unmanaged field readback failed")
     again = reconcile(config, board)
     if again["changes"] or again["conflicts"] or reconcile(config, board, confirm=again["plan_id"])["writes"]:
         raise RuntimeError("Second reconciliation did not preserve unmanaged fields or was not idempotent")
     source_id, source_item, source_key, value = originals[node]
     assign(board, source_id, source_item, node, source_key, value, "updated")
+    wait_readback(lambda: board.items(source_id, node),
+                  lambda rows: rows.get(node, {}).get("values", {}).get(source_key) == "updated",
+                  "Targeted source field readback failed")
     targeted = reconcile(config, board, content=node)
     if len(targeted["changes"]) != 1 or targeted["conflicts"]:
         raise RuntimeError("Unexpected targeted refresh")
     if reconcile(config, board, content=node, confirm=targeted["plan_id"])["writes"] != 1:
         raise RuntimeError("Expected one targeted field write")
-    row = board.items(target_id, node)[node]
-    if row["values"].get(dest_field) != "updated" or row["values"].get(manual) != "human-preserved":
-        raise RuntimeError("Targeted update failed or unmanaged value was overwritten")
+    wait_readback(lambda: board.items(target_id, node),
+                  lambda rows: rows.get(node, {}).get("values", {}).get(dest_field) == "updated"
+                  and rows.get(node, {}).get("values", {}).get(manual) == "human-preserved",
+                  "Targeted update failed or unmanaged value was overwritten")
     client.graphql("""mutation ArchiveQA($project:ID!, $item:ID!) {
         archiveProjectV2Item(input:{projectId:$project,itemId:$item}) { item { id } }
     }""", {"project": target_id, "item": target_item})
+    for select in (None, node):
+        wait_readback(lambda: board.items(target_id, select),
+                      lambda rows: rows.get(node, {}).get("archived") is True,
+                      "Archived destination readback failed")
     full = reconcile(config, board)
     single = reconcile(config, board, content=node)
     expected = [node, "archived or conflicting destination"]
