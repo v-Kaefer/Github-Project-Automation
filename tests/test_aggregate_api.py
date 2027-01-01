@@ -1,6 +1,10 @@
+from pathlib import Path
+import re
 from unittest import TestCase
 from unittest.mock import Mock
+from project_setup.aggregate import reconcile
 from project_setup.aggregate_api import Board
+from project_setup.manifest import load_manifest, migrate, read_object
 from project_setup.github import GitHubClient
 
 
@@ -53,3 +57,49 @@ class AdapterTests(TestCase):
         self.client.request_json = Mock(return_value={})
         with self.assertRaisesRegex(RuntimeError, "source repository"):
             self.board.verify({"sources": [{"repositories": ["example/web"]}]})
+
+    def test_archived_destination_is_visible_in_full_and_targeted_plans(self):
+        root = Path(__file__).resolve().parents[1]
+        config = migrate(load_manifest(root / "project_setup.json"),
+                         read_object(root / "config/project/aggregate.example.json"))
+        source, target, content = "PVT_web", "PVT_summary", "N"
+
+        def item(project, archived):
+            return {"id": "I_" + project, "content": {"__typename": "Issue", "id": content,
+                    "repository": {"nameWithOwner": "example/web"}}, "project": {"id": project},
+                    "isArchived": archived, "fieldValues": {"totalCount": 0, "nodes": [],
+                    "pageInfo": {"hasNextPage": False}}}
+
+        rows = {source: [item(source, False)], target: [item(target, True)], "PVT_api": []}
+
+        def graphql(query, variables):
+            if query.startswith("query BoardItems"):
+                items = rows[variables["id"]]
+                # GitHub's live schema defaults to NOT_ARCHIVED. Emulate it so
+                # this regression fails unless the query explicitly asks for both.
+                match = re.search(r"archivedStates:\s*\[([^]]*)\]", query)
+                states = {value.strip() for value in match[1].split(",")} if match else {"NOT_ARCHIVED"}
+                items = [row for row in items if ("ARCHIVED" if row["isArchived"] else "NOT_ARCHIVED") in states]
+                key = "items"
+            else:
+                self.assertEqual(variables["id"], content)
+                self.assertIn("includeArchived:true", query)
+                items = rows[source] + rows[target]
+                key = "projectItems"
+            return {"node": {key: {"totalCount": len(items), "nodes": items,
+                                   "pageInfo": {"hasNextPage": False}}}}
+
+        self.client.graphql = Mock(side_effect=graphql)
+        self.board.verify = Mock()
+        self.board.add = Mock()
+        self.board.assign = Mock()
+        for scope in (None, content):
+            preview = reconcile(config, self.board, content=scope)
+            self.assertTrue(preview["dry_run"])
+            self.assertEqual(preview["writes"], 0)
+            self.assertEqual(preview["changes"], [])
+            self.assertEqual(preview["conflicts"], [[content, "archived or conflicting destination"]])
+            with self.assertRaisesRegex(ValueError, "Stale or conflicting projection"):
+                reconcile(config, self.board, content=scope, confirm=preview["plan_id"])
+        self.board.add.assert_not_called()
+        self.board.assign.assert_not_called()

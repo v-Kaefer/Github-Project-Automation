@@ -154,3 +154,20 @@ jobs:
           python tests/qa/live_linked_branch.py
           --repo "$QA_REPOSITORY"
           --run-id "pr-${PR_NUMBER}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+      - name: Run live aggregate test across two disposable repositories
+        env:
+          QA_AGGREGATE_AUTHORIZED: ${{ vars.QA_AGGREGATE_AUTHORIZED }}
+          QA_AGGREGATE_REPOSITORY_A: ${{ vars.QA_AGGREGATE_REPOSITORY_A }}
+          QA_AGGREGATE_REPOSITORY_B: ${{ vars.QA_AGGREGATE_REPOSITORY_B }}
+          QA_AGGREGATE_ISSUE_A: ${{ vars.QA_AGGREGATE_ISSUE_A }}
+          QA_AGGREGATE_ISSUE_B: ${{ vars.QA_AGGREGATE_ISSUE_B }}
+          PROJECT_SETUP_PAT: ${{ secrets.QA_PROJECT_SETUP_PAT }}
+        run: >-
+          python tests/qa/live_aggregate.py
+          --source-repo "$GITHUB_REPOSITORY"
+          --repo-a "$QA_AGGREGATE_REPOSITORY_A"
+          --repo-b "$QA_AGGREGATE_REPOSITORY_B"
+          --issue-a "$QA_AGGREGATE_ISSUE_A"
+          --issue-b "$QA_AGGREGATE_ISSUE_B"
+          --run-id "aggregate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"

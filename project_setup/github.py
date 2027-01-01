@@ -457,7 +457,119 @@ def require_client(repo: str | None = None) -> GitHubClient:
     return GitHubClient(token, source=source)
 
 
-def require_project_client(repo: str | None = None) -> GitHubClient:
+def _aggregate_repositories(repo: str | None, config: dict) -> list[str]:
+    # Validate before touching credentials. Import lazily to avoid a circular dependency.
+    from .manifest import REPOSITORY, validate_manifest
+
+    validate_manifest(config)
+    if config.get("profile") != "aggregate":
+        raise ValueError("Scoped Project authentication requires an aggregate profile")
+    repos = sorted({r.casefold() for source in config["aggregate"]["sources"] for r in source["repositories"]})
+    if not isinstance(repo, str) or not re.fullmatch(REPOSITORY, repo) or repo.casefold() not in repos:
+        raise ValueError("Repository outside the aggregate manifest")
+    return repos
+
+
+def _verify_installation_scope(token: str, repositories: list[str]) -> None:
+    """Prove exact installation scope using the token itself; never infer access from public visibility."""
+    client = GitHubClient(token)
+    expected = set(repositories)
+    seen = set()
+    total = None
+    for page in range(1, 7):
+        try:
+            response = client.request_json("GET", f"{API_BASE}/installation/repositories?per_page=100&page={page}")
+        except Exception:
+            raise ValueError("Unable to verify aggregate installation credential") from None
+        if not isinstance(response, dict):
+            raise ValueError("Unverified aggregate installation credential")
+        count, rows = response.get("total_count"), response.get("repositories")
+        if (type(count) is not int or count != len(expected) or
+                (total is not None and count != total) or not isinstance(rows, list) or not rows):
+            raise ValueError("Aggregate installation token scope does not match the manifest")
+        total = count
+        for row in rows:
+            name = row.get("full_name") if isinstance(row, dict) else None
+            if not isinstance(name, str) or name.casefold() not in expected or name.casefold() in seen:
+                raise ValueError("Aggregate installation token scope does not match the manifest")
+            seen.add(name.casefold())
+        if seen == expected:
+            return
+    raise ValueError("Incomplete aggregate installation credential scope")
+
+
+def _aggregate_app_client(repo: str | None, config: dict) -> GitHubClient:
+    repositories = _aggregate_repositories(repo, config)
+    if len(repositories) > 500:
+        raise ValueError("Aggregate exceeds GitHub App repository scope limit")
+    projects = [config["aggregate"]["destination"], *(s["project"] for s in config["aggregate"]["sources"])]
+    owners = {r.split("/")[0] for r in repositories}
+    if len(owners) != 1 or any(p["owner"].casefold() not in owners for p in projects):
+        raise ValueError("Aggregate App scope must use one installation owner for all repositories and Projects")
+    token = os.environ.get("PROJECT_SETUP_TOKEN", "").strip()
+    if token:
+        _verify_installation_scope(token, repositories)
+        return GitHubClient(token, source="github-app")
+    if not app_is_configured():
+        raise SystemExit("Aggregate GitHub App authentication requires an installation credential.")
+    try:
+        import jwt
+    except ImportError as exc:
+        raise SystemExit("Install GPA with github-project-setup[app] to use GitHub App authentication.") from exc
+    try:
+        app_id = os.environ["PROJECT_SETUP_APP_ID"].strip()
+        now = datetime.now(UTC)
+        app_jwt = jwt.encode(
+            {"iat": int((now - timedelta(seconds=60)).timestamp()),
+             "exp": int((now + timedelta(minutes=9)).timestamp()), "iss": app_id},
+            _app_private_key(), algorithm="RS256",
+        )
+        app_client = GitHubClient(app_jwt)
+        configured_id = os.environ.get("PROJECT_SETUP_APP_INSTALLATION_ID", "").strip()
+        resolved = None
+        for repository in repositories:
+            installation = app_client.request_json("GET", f"{API_BASE}/repos/{repository}/installation")
+            if not isinstance(installation, dict):
+                raise ValueError("Invalid installation response")
+            identity = str(installation.get("id") or "")
+            account = installation.get("account") or {}
+            if (not identity.isdecimal() or (configured_id and configured_id != identity)
+                    or (resolved is not None and resolved != identity)
+                    or str(account.get("login", "")).casefold() not in owners
+                    or str(installation.get("app_id", "")) != app_id):
+                raise ValueError("Installation mismatch")
+            resolved = identity
+        response = app_client.request_json(
+            "POST", f"{API_BASE}/app/installations/{resolved}/access_tokens",
+            {"repositories": [r.split("/")[1] for r in repositories]},
+        )
+        token = response.get("token") if isinstance(response, dict) else None
+        if not isinstance(token, str) or not token.strip():
+            raise ValueError("Invalid installation token response")
+    except Exception:
+        raise ValueError("Unable to mint scoped aggregate installation credential; check App and installation identities.") from None
+    _verify_installation_scope(token, repositories)
+    return GitHubClient(token, source="github-app")
+
+
+def require_project_client(repo: str | None = None, *, aggregate_config: dict | None = None) -> GitHubClient:
+    if aggregate_config is not None:
+        _aggregate_repositories(repo, aggregate_config)
+        load_env_file()
+        mode = os.environ.get("PROJECT_SETUP_AUTH", "auto").strip().lower() or "auto"
+        if mode not in {"auto", "app", "token"}:
+            raise ValueError("PROJECT_SETUP_AUTH must be auto, app, or token")
+        # Do not silently drop down to a PAT when an App credential has been selected.
+        if mode == "app" or (mode == "auto" and
+                             (os.environ.get("PROJECT_SETUP_TOKEN", "").strip() or app_is_configured())):
+            return _aggregate_app_client(repo, aggregate_config)
+        # Explicit legacy token operation remains supported; Board.verify independently checks
+        # the repository and Project authorities before constructing or applying a plan.
+        token = get_project_pat()
+        if not token:
+            raise SystemExit("Aggregate Projects v2 requires a scoped GitHub App or PROJECT_SETUP_PAT.")
+        return GitHubClient(token, source="PROJECT_SETUP_PAT")
+
     token, source = get_token_source(repo)
     if source == "github-app-missing":
         raise SystemExit("GitHub App authentication required for Projects v2.")

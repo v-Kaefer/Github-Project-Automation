@@ -36,6 +36,8 @@ def _transaction(db):
             id INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT NOT NULL, repo TEXT NOT NULL,
             content TEXT NOT NULL, attempts INTEGER DEFAULT 0, notifications INTEGER DEFAULT 1,
             UNIQUE(target, repo, content))""")
+        if "ready_at" not in {column[1] for column in conn.execute("PRAGMA table_info(jobs)")}:
+            conn.execute("ALTER TABLE jobs ADD COLUMN ready_at INTEGER NOT NULL DEFAULT 0")
         conn.execute("CREATE TABLE IF NOT EXISTS deliveries (digest TEXT PRIMARY KEY)")
         conn.execute("CREATE TABLE IF NOT EXISTS ticks (target TEXT PRIMARY KEY, last_run INTEGER NOT NULL)")
         yield conn
@@ -152,16 +154,26 @@ def _summary(result, before):
     }
 
 
-def process(db, config, store, *, live=False, confirm=None):
+def process(db, config, store, *, live=False, confirm=None, automated=False, policy=None, now=None, retry_base=60):
     """Review or apply one job. Only successful confirmed jobs leave the queue."""
     target, allowed = _scope(config)
     if type(live) is not bool or live != (confirm is not None) or (live and not confirm):
         raise ValueError("Use --live with a reviewed plan ID")
+    if automated:
+        if live or confirm is not None:
+            raise ValueError("Automated processing requires separate policy, not manual confirmation")
+        if policy is not None:
+            policy.validate(config)
+        if type(retry_base) is not int or retry_base < 1:
+            raise ValueError("Invalid retry interval")
+    now = int(time.time() if now is None else now)
     with _transaction(db) as conn:
         job = conn.execute("""SELECT id,repo,content,attempts,notifications FROM jobs
-                              WHERE target=? ORDER BY id LIMIT 1""", (target,)).fetchone()
+                              WHERE target=? AND (?=0 OR ready_at<=?) ORDER BY id LIMIT 1""",
+                           (target, int(automated), now)).fetchone()
         if not job:
-            return {"status": "idle", "pending": 0}
+            pending = conn.execute("SELECT count(*) FROM jobs WHERE target=?", (target,)).fetchone()[0]
+            return {"status": "idle", "pending": pending}
         key, repo, content, attempts, notifications = job
         if not (repo or content):
             kind = "full"
@@ -169,13 +181,28 @@ def process(db, config, store, *, live=False, confirm=None):
             kind = "targeted"
         else:
             kind = "revoked"
+        if automated and callable(store):
+            try:
+                store = store()
+            except (RuntimeError, ValueError, OSError, SystemExit, ImportError):
+                conn.execute("UPDATE jobs SET attempts=attempts+1, ready_at=? WHERE id=?",
+                             (now + min(3600, retry_base * 2 ** min(attempts, 6)), key))
+                return {"status": "failed", "reason": "Authentication or client unavailable", "job": key,
+                        "attempts": attempts + 1, "dry_run": policy is None}
         before = dict(store.metrics)
         start = time.monotonic()
         try:
             if kind == "revoked":
                 raise ValueError("Revoked authority")
-            result = reconcile(config, _ScopedStore(store, repo), content=content or None, confirm=confirm)
+            scoped = _ScopedStore(store, repo)
+            result = reconcile(config, scoped, content=content or None, confirm=confirm)
             status = "conflict" if result["conflicts"] else ("applied" if live else "planned")
+            if automated and policy is not None and status == "planned":
+                if policy.permits(result):
+                    result = reconcile(config, scoped, content=content or None, confirm=result["plan_id"])
+                    status = "applied"
+                else:
+                    status = "blocked"
             report = {"status": status, **_summary(result, before)}
         except (RuntimeError, ValueError, OSError, KeyError, TypeError):
             report = {"status": "failed", "reason": "Review current permissions, state and plan ID",
@@ -189,9 +216,14 @@ def process(db, config, store, *, live=False, confirm=None):
             attempts += 1
             conn.execute("INSERT INTO jobs(target,repo,content,attempts,notifications) VALUES (?,?,?,?,?)",
                          (target, repo, content, attempts, notifications))
+        if automated and report["status"] != "applied":
+            # Failed/conflicting rows have been rotated; update by unique identity, not old ID.
+            delay = min(3600, retry_base * 2 ** min(attempts, 6)) if report["status"] in ("failed", "conflict") else retry_base
+            conn.execute("UPDATE jobs SET ready_at=? WHERE target=? AND repo=? AND content=?",
+                         (now + delay, target, repo, content))
         pending = conn.execute("SELECT count(*) FROM jobs WHERE target=?", (target,)).fetchone()[0]
         return {**report, "kind": kind, "job": key, "attempts": attempts, "notifications": notifications,
-                "pending": pending, "dry_run": not live}
+                "pending": pending, "dry_run": not (live or (automated and report["status"] == "applied"))}
 
 
 def _command(args):
@@ -204,11 +236,14 @@ def _command(args):
                              trusted=args.trusted, fork=args.fork)
         elif args.operation == "tick":
             result = tick(args.db, config, interval=args.interval)
+        elif args.operation == "serve":
+            from .queue_worker import serve
+            return serve(args, config)
         else:
             if (canonical_repo(args.repo) not in _scope(config)[1]
                     or args.live != (args.confirm is not None) or args.confirm == ""):
                 raise ValueError("Invalid queue execution mode or repository")
-            store = Board(require_project_client(args.repo))
+            store = Board(require_project_client(args.repo, aggregate_config=config))
             result = process(args.db, config, store, live=args.live, confirm=args.confirm)
     except (sqlite3.Error, OSError, RuntimeError, ValueError, SystemExit):
         raise SystemExit("Queue request failed. Check the trusted manifest, database and authentication.") from None
@@ -219,10 +254,14 @@ def _command(args):
 def register_queue(subcommands):
     queue = subcommands.add_parser("queue", help="Serialize aggregate refreshes on one trusted host")
     commands = queue.add_subparsers(dest="operation", required=True)
-    for name in ("enqueue", "event", "tick", "process"):
+    for name in ("enqueue", "event", "tick", "process", "serve"):
         parser = commands.add_parser(name)
         parser.add_argument("--db", required=True)
         parser.add_argument("--config", default="project_setup.json")
+        if name == "serve":
+            from .queue_worker import register_serve
+            register_serve(parser)
+            continue
         if name == "event":
             parser.add_argument("--event-path", required=True)
             parser.add_argument("--delivery", required=True)

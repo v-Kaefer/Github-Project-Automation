@@ -21,6 +21,8 @@ O perfil padrão `core` aceita manifestos antigos. O perfil opcional `aggregate`
 declara a autoridade de cada origem e suspende a escrita de status pelo PR Sync.
 Veja o [guia de migração e consulta de autoridade](docs/repo/manifest.pt-BR.md).
 
+Consulte o [handoff da candidata de piloto](docs/releases/0.3.0rc1.md) para comandos, resultados e rollback.
+
 ## 1. Visão geral
 
 O GitHub Project Setup foi pensado para ser incorporado ao repositório-alvo e operado a partir dele. O pacote instalado continua legível e editável, sem depender de um serviço remoto opaco.

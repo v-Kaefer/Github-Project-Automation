@@ -30,9 +30,11 @@ If an AI assistant will perform or guide the setup, give it [`AI_SETUP_GUIDE.md`
 Run `python -m project_setup config validate` to inspect the manifest offline.
 Legacy configurations use `core`. Schema v1 supports an explicit `aggregate`
 profile for one-way ownership declarations. It suppresses legacy Project status
-writes in PR Sync. Projection to GitHub is pending. Review the
+writes in PR Sync. The separate `aggregate` command previews changes and requires confirmation for writes. Review the
 [JSON Schema](project_setup/manifest.schema.json), [sample definition](config/project/aggregate.example.json)
 and [migration guide in Portuguese](docs/repo/manifest.pt-BR.md).
+
+See the [pilot candidate handoff](docs/releases/0.3.0rc1.md) for CLI contracts, verification boundaries and rollback.
 
 ## 1. Overview
 

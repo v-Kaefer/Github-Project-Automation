@@ -122,7 +122,7 @@ def run(args):
         raise ValueError("Use aggregate profile and supply --live and --confirm together")
     if args.repo.casefold() not in {r.casefold() for s in config["aggregate"]["sources"] for r in s["repositories"]}:
         raise ValueError("Repository outside the configured sources")
-    store = Board(require_project_client(args.repo))
+    store = Board(require_project_client(args.repo, aggregate_config=config))
     result = reconcile(config, store, content=args.content, confirm=args.confirm)
     for change in result["changes"]:
         for op in change["fields"]:

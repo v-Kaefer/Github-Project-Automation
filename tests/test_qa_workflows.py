@@ -104,6 +104,18 @@ class QaWorkflowContractTests(unittest.TestCase):
         self.assertIn('"$PR_NUMBER" != "$EVENT_PR_NUMBER"', live)
         self.assertEqual(live.count('--run-id "pr-${PR_NUMBER}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"'), 5)
 
+    def test_live_aggregate_is_required_after_review_and_uses_explicit_fixtures(self):
+        live = self.read(".github/workflows/qa-live.yml")
+        for variable in (
+            "QA_AGGREGATE_AUTHORIZED", "QA_AGGREGATE_REPOSITORY_A", "QA_AGGREGATE_REPOSITORY_B",
+            "QA_AGGREGATE_ISSUE_A", "QA_AGGREGATE_ISSUE_B",
+        ):
+            self.assertIn("vars." + variable, live)
+        self.assertLess(live.index("git rev-parse HEAD"), live.index("tests/qa/live_aggregate.py"))
+        self.assertIn('--source-repo "$GITHUB_REPOSITORY"', live)
+        self.assertIn("PROJECT_SETUP_PAT: ${{ secrets.QA_PROJECT_SETUP_PAT }}", live)
+        self.assertNotIn("continue-on-error", live)
+
     def test_live_sandbox_prunes_only_prefixed_stale_resources(self):
         text = self.read("tests/qa/live_sandbox.py")
         for expected in (

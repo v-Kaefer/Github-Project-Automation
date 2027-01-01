@@ -43,3 +43,62 @@ Dry runs keep the job pending. Only a successful confirmed run removes it, inclu
 ## Recovery and rollback
 
 SQLite holds a write transaction throughout processing. A competing process waits up to 30 seconds for the lock. Retry lock failures with the same delivery ID. A crash rolls back the local dequeue. Remote updates are separate, so the next review recomputes the remaining changes. A revoked repository remains pending and cannot write. Stop producers and workers before backing up the database or reverting the worker. Preserve the queue and review any remote rollback manually against the source and destination history.
+
+## Persistent service (opt-in)
+
+On a single trusted host, run the queue as a foreground service supervised by
+your OS service manager, with a private, persistent state directory and protected
+manifest. Configure the App installation to permit the declared sources and
+destination; do not reuse the administrative App. Set a high-entropy
+`GPA_WEBHOOK_SECRET` (minimum 32 bytes) via the service manager's secure
+environment. Configure the GitHub App webhook URL over HTTPS at a trusted TLS
+reverse proxy forwarding only POST `/github/webhook` to loopback port 8765.
+Subscribe to Issues and Pull requests only. The service checks the exact raw
+request body with HMAC-SHA256 and rejects invalid signatures; unsupported events
+and forks are skipped. It stores no event body. Configure ingress rate and request
+size limits (the service accepts at most 2 MiB) and monitor failed deliveries;
+redelivery may be necessary. Periodic full scans recover missed hints.
+
+Report-only mode is the default:
+
+```sh
+project-setup queue serve --config trusted.json --db /protected/state/aggregate.db --repo example/web
+```
+
+This starts a local HTTP ingress and one serialized worker, schedules a full
+scan every 86400 seconds, and processes pending jobs (poll every 10 seconds).
+Override with `--interval`, `--poll`, `--retry-base`, or `--port`. Dry runs stay
+pending and receive a cooldown instead of blocking later jobs. Failure/conflict
+retries use persistent exponential backoff capped at one hour. A client is
+refreshed periodically or after a failure. Do not run separate direct writers
+while the service is active. Stop the service before changing its manifest or
+backing up its database.
+
+After reviewing the manifest and preview in a disposable sandbox, calculate
+the exact configuration fingerprint offline:
+
+```sh
+python -c "from project_setup.aggregate import fingerprint; from project_setup.manifest import load_manifest; print(fingerprint(load_manifest('trusted.json')))"
+```
+
+An operator may explicitly enable bounded automatic writes for that exact
+manifest (replace the example bound with the reviewed maximum):
+
+```sh
+project-setup queue serve --config trusted.json --db /protected/state/aggregate.db --repo example/web --authorize-config-sha256 REVIEWED_SHA256 --max-writes 50
+```
+
+Each event is only a hint. The worker generates a fresh plan under the queue's
+serialization lock and checks authority, conflicts, logical membership/field
+write count and absence of clears. It re-plans against the same plan ID before
+applying. Any different or over-limit plan fails closed or is blocked; automatic
+clears are never authorized (use separately reviewed manual commands). After a
+partial failure, only the remaining current delta can be planned; review
+remote data before manually resuming. Automatic authority is bound to the
+loaded manifest snapshot; stop/restart and re-review if changing it.
+Normal successful zero-change jobs are removed without mutations. Reports
+never include event payloads or field values. Do not treat this deployment
+recipe as live QA approval: a real App, TLS ingress, host supervisor, and
+isolated multi-repo sandbox must be configured and validated separately.
+
+Automatic unattended writes require a verified scoped GitHub App token; a legacy PAT is not accepted for the automatic service. Manual dry-run and confirmed CLI operations retain their existing authentication rules.

@@ -22,7 +22,7 @@ ITEM = """
   }
   fieldValues(first:20) { """ + PAGE + " nodes { " + VALUE + " } }"
 ALL = """query BoardItems($id:ID!, $cursor:String) {
-  node(id:$id) { ... on ProjectV2 { items(first:50,after:$cursor) { """ + PAGE + " nodes { " + ITEM + " } } } } }"
+  node(id:$id) { ... on ProjectV2 { items(first:50,after:$cursor,archivedStates:[ARCHIVED,NOT_ARCHIVED]) { """ + PAGE + " nodes { " + ITEM + " } } } } }"
 ONE = """query Memberships($id:ID!, $cursor:String) {
   node(id:$id) { ... on Issue { ...IssueProjects } ... on PullRequest { ...PullProjects } }
 }
