@@ -13,6 +13,7 @@ from .github import (
     API_BASE,
     GitHubClient,
     GitHubRequestError,
+    mutate_with_readback,
     get_project_pat,
     require_client,
     split_repo,
@@ -421,6 +422,13 @@ def current_status(client: GitHubClient, item_id: str, field: dict) -> str | Non
     return value["optionId"]
 
 
+def set_status(client, project, item, field, selected, write):
+    def send():
+        write(client, project, item, field["id"], selected)
+        return True
+    mutate_with_readback(send, lambda: True if current_status(client, item, field) == selected else None)
+
+
 def sync_project_status(
     project_client: GitHubClient,
     repo: str,
@@ -473,13 +481,7 @@ def sync_project_status(
             f"to `{desired_status}` in Project v2 #{project_number}"
         )
     else:
-        update_single_select(
-            project_client,
-            str(project["id"]),
-            str(item_id),
-            str(status_field["id"]),
-            selected,
-        )
+        set_status(project_client, str(project["id"]), str(item_id), status_field, selected, update_single_select)
     action = "would sync" if dry_run else "synced"
     return f"{action} to `{desired_status}` in Project v2 #{project_number}."
 

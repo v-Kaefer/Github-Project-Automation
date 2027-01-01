@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from .github import GitHubClient, split_repo
-from .pr_sync import PullRequestContext, current_status, status_option_id
+from .github import GitHubClient, graphql_nodes, split_repo
+from .pr_sync import PullRequestContext, current_status, set_status, status_option_id
 from .project import add_issue_to_project, find_project, list_project_fields, update_single_select
 
 
@@ -28,16 +28,14 @@ def list_project_content_items(client: GitHubClient, project_id: str) -> dict[st
     }
     """
     result: dict[str, str] = {}
-    cursor = None
-    while True:
-        page = client.graphql(query, {"project": project_id, "cursor": cursor})["node"]["items"]
-        for item in page["nodes"]:
-            content = item.get("content") or {}
-            if content.get("__typename") in {"Issue", "PullRequest"} and content.get("id"):
-                result[str(content["id"])] = str(item["id"])
-        if not page["pageInfo"]["hasNextPage"]:
-            return result
-        cursor = page["pageInfo"]["endCursor"]
+    for item in graphql_nodes(client, query, {"project": project_id}, ("node", "items")):
+        content = item.get("content") or {}
+        if content.get("__typename") == "DraftIssue":
+            continue
+        if not content.get("id") or content["id"] in result:
+            raise RuntimeError("Incomplete or ambiguous Project membership")
+        result[content["id"]] = item["id"]
+    return result
 
 
 def sync_pull_request_project_status(
@@ -97,12 +95,6 @@ def sync_pull_request_project_status(
             f"to `{desired_status}` in Project v2 #{project_number}"
         )
     else:
-        update_single_select(
-            project_client,
-            str(project["id"]),
-            str(item_id),
-            str(status_field["id"]),
-            selected,
-        )
+        set_status(project_client, str(project["id"]), str(item_id), status_field, selected, update_single_select)
     action = "would sync" if dry_run else "synced"
     return f"{label} #{ctx.number} {action} to `{desired_status}` in Project v2 #{project_number}."

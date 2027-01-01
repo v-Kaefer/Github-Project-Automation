@@ -211,11 +211,15 @@ def _validate_github_api_url(url: str) -> None:
 T = TypeVar("T")
 
 
+class AmbiguousResponse(RuntimeError):
+    """The mutation response cannot prove whether GitHub committed the write."""
+
+
 def mutate_with_readback(write: Callable[[], T], readback: Callable[[], T | None]) -> T:
     """Never replay an uncertain write. A fresh read must prove the desired state."""
     try:
         return write()
-    except (GitHubRequestError, TimeoutError, ConnectionError, IncompleteRead) as exc:
+    except (GitHubRequestError, TimeoutError, ConnectionError, IncompleteRead, AmbiguousResponse, json.JSONDecodeError, UnicodeDecodeError) as exc:
         if isinstance(exc, GitHubRequestError) and exc.status != 0 and exc.status < 500:
             raise
         confirmed = readback()
@@ -231,6 +235,7 @@ def graphql_nodes(
     path: tuple[str, ...],
     *,
     required: tuple[str, ...] = ("id",),
+    require_total: bool = False,
 ) -> list[dict[str, Any]]:
     """Read an entire Project connection before exposing any nodes to a writer."""
     result: list[dict[str, Any]] = []
@@ -248,7 +253,7 @@ def graphql_nodes(
         info, nodes = page.get("pageInfo"), page.get("nodes")
         if not isinstance(info, dict) or not isinstance(info.get("hasNextPage"), bool) or not isinstance(nodes, list):
             raise RuntimeError(f"Incomplete Project page {context}")
-        if "totalCount" in page or total is not None:
+        if require_total or "totalCount" in page or total is not None:
             count = page.get("totalCount")
             if type(count) is not int or count < 0 or (total is not None and count != total):
                 raise RuntimeError(f"Invalid or changed Project count for {context}")
@@ -392,12 +397,13 @@ class GitHubClient:
 
     def graphql(self, query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
         response = self.request_json("POST", GRAPHQL_URL, {"query": query, "variables": variables or {}})
+        error = AmbiguousResponse if query.lstrip().startswith("mutation") else RuntimeError
         if not isinstance(response, dict):
-            raise RuntimeError("Invalid GraphQL response")
+            raise error("Invalid GraphQL response")
         if response.get("errors"):
-            raise RuntimeError(f"GraphQL error: {json.dumps(response['errors'], ensure_ascii=False)}")
+            raise error(f"GraphQL error: {json.dumps(response['errors'], ensure_ascii=False)}")
         if not isinstance(response.get("data"), dict):
-            raise RuntimeError("Missing GraphQL data")
+            raise error("Missing GraphQL data")
         return response["data"]
 
     def get_issue(self, repo: str, number: int) -> dict[str, Any]:

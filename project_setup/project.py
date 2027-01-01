@@ -144,7 +144,7 @@ def list_project_fields(client: GitHubClient, project_id: str, *, refresh: bool 
             nodes {
               __typename
               ... on ProjectV2Field { id name dataType }
-              ... on ProjectV2IterationField { id name dataType }
+              ... on ProjectV2IterationField { id name dataType configuration { iterations { id } completedIterations { id } } }
               ... on ProjectV2SingleSelectField { id name dataType options { id name color description } }
             }
           }
