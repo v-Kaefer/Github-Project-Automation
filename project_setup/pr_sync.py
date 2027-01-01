@@ -575,9 +575,12 @@ def main(argv: list[str] | None = None) -> int:
     if not args.event_path:
         raise SystemExit("Missing --event-path or GITHUB_EVENT_PATH")
 
-    client = require_client()
-    project_pat = get_project_pat()
-    project_client = GitHubClient(project_pat) if project_pat else None
+    client = require_client(args.repo)
+    if client.source == "github-app":
+        project_client = client
+    else:
+        project_pat = get_project_pat()
+        project_client = GitHubClient(project_pat) if project_pat else None
     return apply_pr_sync_from_path(
         client,
         args.repo,

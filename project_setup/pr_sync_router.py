@@ -132,9 +132,13 @@ def main(argv: list[str] | None = None) -> int:
     if not config.get("enabled", True):
         print("PR Sync is disabled by project_setup.json.")
         return 0
-    client = require_client()
-    project_pat = get_project_pat() if config.get("syncProject", True) else None
-    project_client = GitHubClient(project_pat) if project_pat else None
+    client = require_client(args.repo)
+    project_client = None
+    if config.get("syncProject", True):
+        if client.source == "github-app":
+            project_client = client
+        elif project_pat := get_project_pat():
+            project_client = GitHubClient(project_pat)
 
     return apply_routed_pr_sync(
         client,

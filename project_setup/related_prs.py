@@ -592,7 +592,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if not args.repo:
         raise SystemExit("Missing --repo or GITHUB_REPOSITORY")
-    client = require_client()
+    client = require_client(args.repo)
     if args.command == "validate":
         findings = validate_promotion_context(client, args.repo, args.pr_number, config_path=args.config)
         for finding in findings:

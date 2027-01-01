@@ -12,6 +12,17 @@
 
 The project focuses on safe setup of labels, milestones, issues, sub-issues, pull-request guardrails, **PR Sync**, repository discovery, and GitHub Projects v2. Remote mutating commands default to dry-run and require an explicit live mode before writing to GitHub.
 
+GitHub App authentication is the recommended production credential for organization Projects, cross-repository automation, and optional native rulesets. PATs and `gh auth` remain compatibility fallbacks. Rulesets are never applied automatically: run `project-setup rulesets plan`, then explicitly confirm the returned plan ID with `rulesets apply --live --confirm <id>`.
+
+For Actions, store the numeric App ID in `PROJECT_SETUP_APP_ID` and the entire private key in `PROJECT_SETUP_APP_PRIVATE_KEY`; installed workflows mint a short-lived installation token. For the local CLI, set the same App ID and `PROJECT_SETUP_APP_PRIVATE_KEY_FILE`, then install `github-project-setup[app]`. Use a separate App for rulesets. Keep Administration off the setup and PR Sync App.
+
+### Credential and confirmation boundaries
+
+- Request only the permissions needed by enabled operations, such as Issues and Pull requests for PR metadata and organization Projects for board updates. Restrict installation access to intended repositories. The local client verifies any configured installation ID against the repository and requests [a token limited to its name](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app). Organization permissions still apply at organization level. Explicit App mode stops when authentication is missing.
+- Manual workflows require the exact default branch. PR Sync checks out the event base SHA for the default branch, `develop` or `Q.A`. Review who can change these branches before providing credentials.
+- The optional rulesets workflow uses only `GPA_RULESETS_APP_ID` (variable) and `GPA_RULESETS_APP_PRIVATE_KEY` (secret). Use a dedicated installation limited to the intended repository. Administration write is needed to apply and to inspect all [bypass actors](https://docs.github.com/en/rest/repos/rules#get-a-repository-ruleset). If visibility is incomplete, planning an update stops. Never reuse this App for event processing.
+- Inspect the repository, before and after values, and action for each declared ruleset. Confirm only a reviewed plan. A change to the observed rules, resolved actors, target or action invalidates the ID. IDs from previous versions must be regenerated. The plan ID is a consistency check. It grants no permissions. Concurrent updates after the last read remain possible. After an interrupted apply, inspect current state and plan again before any further write.
+
 If an AI assistant will perform or guide the setup, give it [`AI_SETUP_GUIDE.md`](AI_SETUP_GUIDE.md). That file tells the agent to inspect existing repository conventions before asking questions, pause at manual/credential/live checkpoints, re-verify user changes before continuing, and avoid duplicate resources.
 
 ## 1. Overview
@@ -125,8 +136,8 @@ make setup TARGET=../other-project REPO=owner/other-project OWNER_TYPE=organizat
 | --- | --- | --- |
 | Repository operations inside GitHub Actions | `${{ github.token }}` exposed as `GITHUB_TOKEN` | [Automatic — no custom secret](#automatic-repository-token) |
 | Local labels, milestones, issues, comments, and similar repository operations | valid `gh auth`, `GITHUB_TOKEN`, `GH_TOKEN`, or `PROJECT_SETUP_PAT` | [Manual/configured](#local-authentication) |
-| Local GitHub Projects v2 | `PROJECT_SETUP_PAT` in `.env` | [Manual/configured PAT](#projects-v2-authentication) |
-| GitHub Projects v2 from Actions / PR Sync | repository secret `PROJECT_SETUP_PAT` plus repository variable `PROJECT_SETUP_PROJECT_NUMBER` | [Manual/configured PAT + Actions configuration](#projects-v2-authentication) |
+| Local GitHub Projects v2 | GitHub App credentials (recommended) or `PROJECT_SETUP_PAT` in `.env` | [Manual/configured](#projects-v2-authentication) |
+| GitHub Projects v2 from Actions / PR Sync | GitHub App credentials (recommended) or repository secret `PROJECT_SETUP_PAT`, plus repository variable `PROJECT_SETUP_PROJECT_NUMBER` | [Manual/configured + Actions configuration](#projects-v2-authentication) |
 
 ### Automatic repository token
 
@@ -151,9 +162,9 @@ or a supported token in the environment file. `make doctor` reports which source
 
 ### Projects v2 authentication
 
-Live Project v2 creation/synchronization requires an explicit `PROJECT_SETUP_PAT`; the repository-scoped Actions token is not used as a silent fallback.
+Live Project v2 creation/synchronization requires either GitHub App credentials (`PROJECT_SETUP_APP_ID` plus a private key) or an explicit `PROJECT_SETUP_PAT`. The repository-scoped Actions token is never used as a silent fallback. When App credentials are configured, the minted installation token is used for Projects v2 and no PAT is needed.
 
-For the current GraphQL implementation, create a **personal access token (classic)**:
+If you prefer a PAT, create a **personal access token (classic)**:
 
 1. GitHub profile picture → **Settings**;
 2. **Developer settings** → **Personal access tokens** → **Tokens (classic)**;
@@ -243,7 +254,7 @@ The tool is intentionally conservative because repository setup mixes local file
 - **Persistent location, explicit mutation:** target/repository identity and Project owner type may live in `.env`, but `LIVE=1` and `FORCE=1` are deliberately not persistent defaults.
 - **Preserve target files:** the installer skips existing files unless overwrite is explicitly requested. Existing Makefiles, environment templates, and AI instructions should be reviewed and merged rather than blindly replaced.
 - **No filesystem side effect during install preview:** `init --dry-run` does not create the target directory.
-- **Explicit Project v2 boundary:** live Project v2 operations require `PROJECT_SETUP_PAT`; they do not silently fall back to `github.token`.
+- **Explicit Project v2 boundary:** live Project v2 operations require GitHub App credentials or `PROJECT_SETUP_PAT`; they do not silently fall back to `github.token`.
 - **Project owner namespace safety:** Project v2 operations query only the resolved `user` or `organization` GraphQL namespace instead of querying both for one login.
 - **No credential logging:** diagnostics show credential source/status, never token values.
 - **Safe HTTP behavior:** GitHub requests have a finite timeout and are restricted to `https://api.github.com`.
@@ -252,7 +263,7 @@ The tool is intentionally conservative because repository setup mixes local file
 - **Explicit source identity:** `.project-setup-source` identifies this tool's source repository and is intentionally not installed into target repositories, preventing embedded targets from inheriting source-only validation contracts.
 - **Cross-platform entry points:** `.env` is parsed by Python rather than directly included by Make, keeping quoting and Windows behavior aligned with the CLI.
 
-Current intentional limits: generated issues are not idempotent yet, Project v2 views remain manual, rulesets/branch protection are not created, milestone synchronization inspects at most the first 100 existing milestones, and PR Sync label synchronization is additive rather than destructive. PR Sync Project updates remain optional when their PAT/Project number are not configured.
+Current intentional limits: generated issues are not idempotent yet, Project v2 views remain manual, native rulesets are reconciled only through the explicit `rulesets plan` / `rulesets apply --live --confirm <id>` workflow (never automatically) and classic branch protection is not managed, milestone synchronization inspects at most the first 100 existing milestones, and PR Sync label synchronization is additive rather than destructive. PR Sync Project updates require a Project credential and a resolved Project number.
 
 ## 6. Documentation
 

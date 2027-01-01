@@ -234,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("Missing --event-path or GITHUB_EVENT_PATH")
     event = json.loads(Path(args.event_path).read_text(encoding="utf-8"))
     return apply_pr_autofill(
-        require_client(),
+        require_client(args.repo),
         args.repo,
         event,
         backlog_file=args.backlog_file,

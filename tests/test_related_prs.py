@@ -200,7 +200,7 @@ class PrSyncRouterTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.config = Path(temporary.name) / "project_setup.json"
-        self.client = Mock(spec=GitHubClient)
+        self.client = Mock(spec=GitHubClient, source="GITHUB_TOKEN")
         self.project = Mock(spec=GitHubClient)
 
     def event(self, head="feat/example", base="develop", repo="owner/repo"):

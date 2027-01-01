@@ -3,9 +3,9 @@ from __future__ import annotations
 import io
 import urllib.error
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from project_setup.github import API_BASE, HTTP_TIMEOUT_SECONDS, GitHubClient, GitHubRequestError
+from project_setup.github import API_BASE, HTTP_TIMEOUT_SECONDS, GitHubClient, GitHubRequestError, get_token_source
 
 
 class _Response:
@@ -42,6 +42,63 @@ class GitHubClientTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Unsupported GitHub API URL"):
                 client.request_json("GET", "https://example.com/resource")
         urlopen.assert_not_called()
+
+    def test_app_targets_only_the_requested_repository(self):
+        env = {"PROJECT_SETUP_AUTH": "app", "PROJECT_SETUP_APP_ID": "1", "PROJECT_SETUP_APP_PRIVATE_KEY": "fake"}
+        with patch.dict("os.environ", env, clear=True), patch.dict("sys.modules", jwt=Mock()), patch.object(
+            GitHubClient, "request_json", side_effect=[{"id": 12}, {"token": "mock"}]
+        ) as request:
+            self.assertEqual(get_token_source("org/target"), ("mock", "github-app"))
+            self.assertEqual(request.call_args_list[0].args, ("GET", f"{API_BASE}/repos/org/target/installation"))
+            request.assert_called_with("POST", f"{API_BASE}/app/installations/12/access_tokens", {"repositories": ["target"]})
+
+    def test_app_diagnostics_and_mismatched_installation_never_mint(self):
+        env = {"PROJECT_SETUP_AUTH": "app", "PROJECT_SETUP_APP_ID": "1", "PROJECT_SETUP_APP_PRIVATE_KEY": "fake",
+               "PROJECT_SETUP_APP_INSTALLATION_ID": "34"}
+        with patch.dict("os.environ", env, clear=True), patch.dict("sys.modules", jwt=Mock()), patch.object(
+            GitHubClient, "request_json", return_value={"id": 12}
+        ) as request:
+            self.assertEqual(get_token_source("org/target", mint=False), (None, "github-app-configured"))
+            request.assert_not_called()
+            with self.assertRaises(SystemExit):
+                get_token_source("org/target")
+            request.assert_called_once_with("GET", f"{API_BASE}/repos/org/target/installation")
+
+    def test_app_mode_does_not_silently_use_pat(self):
+        from project_setup.github import require_project_client
+        with patch.dict("os.environ", {"PROJECT_SETUP_AUTH": "app", "PROJECT_SETUP_PAT": "fallback"}, clear=True):
+            with self.assertRaises(SystemExit):
+                require_project_client("org/repo")
+
+    def test_app_respects_project_opt_out_in_combined_router(self):
+        from project_setup import pr_sync_router as router
+        env = {"PROJECT_SETUP_AUTH": "app", "PROJECT_SETUP_TOKEN": "mock"}
+        with patch.dict("os.environ", env, clear=True), patch.object(router, "get_project_pat") as pat, patch.object(
+            router, "load_event", return_value={}
+        ), patch.object(router, "load_sync_config", return_value={"syncProject": False}), patch.object(
+            router, "apply_routed_pr_sync", return_value=0
+        ) as route:
+            self.assertEqual(router.main(["--repo", "org/repo", "--event-path", "unused"]), 0)
+            self.assertIsNone(route.call_args.kwargs["project_client"])
+            pat.assert_not_called()
+
+    def test_app_is_reused_by_sync_router(self):
+        from project_setup import pr_sync_router as router
+        env = {"PROJECT_SETUP_AUTH": "app", "PROJECT_SETUP_TOKEN": "mock"}
+        with patch.dict("os.environ", env, clear=True), patch.object(router, "get_project_pat") as pat, patch.object(
+            router, "load_event", return_value={}
+        ), patch.object(router, "resolve_project_number", return_value=(1, "explicit")), patch.object(
+            router, "apply_routed_pr_sync", return_value=0
+        ) as route:
+            self.assertEqual(router.main(["--repo", "org/repo", "--event-path", "unused"]), 0)
+            self.assertIs(route.call_args.args[0], route.call_args.kwargs["project_client"])
+            pat.assert_not_called()
+
+    def test_workflow_app_token_is_preferred_without_private_key_material(self):
+        with patch.dict("os.environ", {"PROJECT_SETUP_AUTH": "app", "PROJECT_SETUP_TOKEN": "short-lived-token"}, clear=True):
+            token, source = get_token_source("owner/repository")
+        self.assertEqual(token, "short-lived-token")
+        self.assertEqual(source, "github-app")
 
 
 if __name__ == "__main__":

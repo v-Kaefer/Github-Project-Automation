@@ -118,7 +118,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if not args.repo:
         raise SystemExit("Missing --repo or GITHUB_REPOSITORY")
-    client = GitHubClient("") if args.dry_run else require_client()
+    client = GitHubClient("") if args.dry_run else require_client(args.repo)
     create_linked_branch(
         client,
         args.repo,
