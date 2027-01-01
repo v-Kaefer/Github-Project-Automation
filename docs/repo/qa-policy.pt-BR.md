@@ -77,14 +77,21 @@ O `pr-metadata.yml` chama o `qa-live.yml` somente após a validação de um PR
 `Q.A -> main` do próprio repositório. Um push em `Q.A` executa a validação
 determinística. A validação live não tem disparo manual independente.
 
-O workflow valida o número do PR, o repositório de origem e as branches.
+Estas verificações dependem da revisão do workflow na base confiável. A
+`main` auditada em `d1e61e8` não comparava o SHA do checkout. Até a ativação
+da nova revisão, confira o SHA registrado no log com o do evento ou descarte
+a execução como evidência.
+
+O workflow proposto valida o número do PR, o repositório de origem e as branches.
 Antes de executar código do candidato, verifica se o checkout de
 `refs/heads/Q.A` corresponde ao SHA do PR no evento. Se a branch mudou, o
 job falha. Revise o commit exato antes de liberar o ambiente `qa`. Restrinja
 a escrita em `Q.A` a mantenedores de confiança. Conferir o SHA por si só
 não estabelece a confiança no código.
 
-O chamador concede leitura do conteúdo. O job reutilizável obtém a credencial
+O chamador concede leitura do conteúdo. O chamador repassa apenas
+`QA_PROJECT_SETUP_PAT` pelo nome. Guarde o valor exclusivamente em `qa`.
+O job reutilizável obtém a credencial
 do [próprio ambiente](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows).
 
 Configure no Environment:

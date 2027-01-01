@@ -85,6 +85,8 @@ class QaWorkflowContractTests(unittest.TestCase):
         caller = self.read(".github/workflows/pr-metadata.yml")
         self.assertIn("checkout_ref: refs/heads/Q.A", caller)
         self.assertNotIn("secrets: inherit", caller)
+        self.assertIn("secrets:\n      QA_PROJECT_SETUP_PAT: ${{ secrets.QA_PROJECT_SETUP_PAT }}", caller)
+        self.assertIn("workflow_call:\n    secrets:\n      QA_PROJECT_SETUP_PAT:\n        required: true", live)
         self.assertIn("HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}", live)
         self.assertIn("EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}", live)
         self.assertLess(live.index('"$HEAD_REPO" != "$GITHUB_REPOSITORY"'), live.index("actions/checkout"))

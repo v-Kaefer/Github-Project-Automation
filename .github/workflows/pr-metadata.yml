@@ -93,6 +93,8 @@ jobs:
       github.event.pull_request.head.ref == 'Q.A' &&
       github.event.pull_request.base.ref == 'main'
     uses: ./.github/workflows/qa-live.yml
+    secrets:
+      QA_PROJECT_SETUP_PAT: ${{ secrets.QA_PROJECT_SETUP_PAT }}
     with:
       checkout_ref: refs/heads/Q.A
       pr_number: ${{ github.event.pull_request.number }}

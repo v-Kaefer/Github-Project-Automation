@@ -2,6 +2,9 @@ name: Q.A live sandbox
 
 on:
   workflow_call:
+    secrets:
+      QA_PROJECT_SETUP_PAT:
+        required: true
     inputs:
       checkout_ref:
         description: "Trusted same-repository ref that passed PR guardrails"

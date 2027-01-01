@@ -76,13 +76,19 @@ This workflow must not require GitHub write credentials. The final `qa-gate` job
 same-repository `Q.A -> main` pull request. A push to `Q.A` runs deterministic
 validation. Live Q.A has no standalone dispatch.
 
-The live workflow checks the PR number, source repository and branch pair,
+These checks depend on the workflow revision on the trusted base. The audited
+`main` at `d1e61e8` did not compare the checkout SHA. Until the new workflow
+is active, manually match the logged checkout to the event head or reject
+the run as evidence.
+
+The proposed live workflow checks the PR number, source repository and branch pair,
 then verifies that the checkout of `refs/heads/Q.A` matches the event's head
 SHA before running any candidate code. A stale run fails. Review the exact
 commit before approving access to the `qa` environment. Restrict writes to
 `Q.A` to trusted maintainers. SHA equality alone does not establish trust.
 
-The caller grants read access to contents. The reusable job takes its credential
+The caller grants read access to contents. The caller passes only
+`QA_PROJECT_SETUP_PAT` by name. Keep the value exclusively in `qa`. The reusable job takes it
 from the [job environment](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows).
 
 Configure the Environment with:
