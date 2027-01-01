@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 
+from .lifecycle import live_event
 from .github import GitHubClient, get_project_pat, require_client
 from .pr_project_sync import sync_pull_request_project_status
 from .pr_sync import (
@@ -42,8 +43,12 @@ def apply_routed_pr_sync(
     if not sync_config.get("enabled", True):
         print("PR Sync is disabled by project_setup.json.")
         return 0
-    event = resolve_pull_request_event(event, client=client, repo=repo)
-    ctx = context_from_event(event)
+    if sync_config.get("lifecycleVersion"):
+        event = live_event(client, repo, event)
+        ctx = context_from_event(event.payload())
+    else:
+        event = resolve_pull_request_event(event, client=client, repo=repo)
+        ctx = context_from_event(event)
     if not is_same_repository(ctx, repo):
         print("Skipping PR Sync because the head repository could not be verified.")
         return 0

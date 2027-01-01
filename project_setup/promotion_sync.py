@@ -2,13 +2,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import os
+import re
 from typing import Any
 
+from .lifecycle import live_event, phase, vacant_labels
 from .github import API_BASE, GitHubClient
 from .pr_project_sync import sync_pull_request_project_status
 from .pr_sync import (
     PullRequestContext,
     add_assignees,
+    add_labels,
+    upsert_sync_comment,
     context_from_event,
     is_permission_error,
     is_same_repository,
@@ -22,7 +26,8 @@ from .related_prs import (
     RELATED_PRS_MARKER,
     _promotion_link_marker,
     _render_promotion_link,
-    _upsert_comment,
+    normalize_header,
+    sections_from_body,
     is_promotion_context,
     load_related_prs_config,
     pr_numbers_from_body_sections,
@@ -121,6 +126,11 @@ def sync_promotion_native_metadata(
 
     if config.get("syncLabels", True) and not _has_complete_labels(pr_issue):
         notes.append("labels=unchanged (incomplete PR data)")
+    elif config.get("syncLabels", True) and config.get("lifecycleVersion"):
+        missing = vacant_labels(metadata.labels, issue_label_names(pr_issue), config["labelPrefixes"])
+        if missing and not dry_run:
+            add_labels(client, repo, ctx.number, missing)
+        notes.append("labels=seed empty families only")
     elif config.get("syncLabels", True):
         # PUT replaces the full list. Only a family with a unanimous value
         # authorizes replacing its previous value on the promotion PR.
@@ -152,6 +162,8 @@ def sync_promotion_native_metadata(
         desired = metadata.milestone_number
         if "milestone" not in pr_issue or (pr_issue["milestone"] is not None and current is None):
             notes.append("milestone=unchanged (incomplete PR data)")
+        elif config.get("lifecycleVersion") and current is not None and desired != current:
+            notes.append("milestone=unchanged (existing selection)")
         elif desired is None:
             reason = "no consensus" if metadata.milestone_conflict else "no source milestone"
             notes.append(f"milestone=unchanged ({reason})")
@@ -237,6 +249,9 @@ def apply_promotion_sync(
     sync_config = load_sync_config(config_path)
     if not sync_config.get("enabled", True):
         return 0
+    lifecycle = sync_config.get("lifecycleVersion") == 1
+    if lifecycle:
+        event = live_event(client, repo, event).payload()
     ctx = context_from_event(event, client=client, repo=repo)
     if not is_same_repository(ctx, repo) or not is_promotion_context(ctx, config_path):
         return 0
@@ -250,13 +265,24 @@ def apply_promotion_sync(
         print(f"Promotion Sync: PR #{ctx.number} has no Related PRs context.")
         return 1
 
+    if lifecycle:
+        sections = sections_from_body(ctx.body)
+        for section in related_config["bodySections"]:
+            for line in sections.get(normalize_header(section), []):
+                if re.search(r"(?i)/pull/|[^\s(*]#\d", line):
+                    raise ValueError("Use only local #numbers in Related PRs")
+        if ctx.number in related_numbers:
+            raise ValueError("Self-referencing promotion")
+        for number in related_numbers:
+            live_event(client, repo, {"pull_request": {"number": number}})
     related_items = [client.get_issue(repo, number) for number in related_numbers]
     metadata = aggregate_promotion_metadata(
         related_items,
         [str(value) for value in sync_config.get("labelPrefixes", [])],
     )
     pr_issue = client.get_issue(repo, ctx.number)
-    metadata_notes = sync_promotion_native_metadata(
+    cancelled = lifecycle and ctx.action == "closed" and not ctx.merged
+    metadata_notes = ["unchanged after cancellation"] if cancelled else sync_promotion_native_metadata(
         client,
         repo,
         ctx,
@@ -293,16 +319,20 @@ def apply_promotion_sync(
 
     state = "merged" if ctx.action == "closed" and ctx.merged else "planned"
     marker = _promotion_link_marker(ctx.base_ref)
-    backlink = _render_promotion_link(ctx, state)
+    if lifecycle:
+        state = "cancelled" if cancelled else phase(event["pull_request"])
+        # Concurrent promotions to one stage must not replace each other's backlinks.
+        marker = _promotion_link_marker(f"{ctx.base_ref}-{ctx.number}")
+    backlink = _render_promotion_link(ctx, state).replace(_promotion_link_marker(ctx.base_ref), marker, 1)
     for number in related_numbers:
-        _upsert_comment(client, repo, number, marker, backlink, dry_run=dry_run)
+        upsert_sync_comment(client, repo, number, backlink, marker=marker, dry_run=dry_run)
 
-    _upsert_comment(
+    upsert_sync_comment(
         client,
         repo,
         ctx.number,
-        RELATED_PRS_MARKER,
         _render_summary(ctx, state, related_numbers, metadata, metadata_notes, project_note),
+        marker=RELATED_PRS_MARKER,
         dry_run=dry_run,
     )
     return 0
