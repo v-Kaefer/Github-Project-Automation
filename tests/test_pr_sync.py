@@ -308,9 +308,9 @@ class PrSyncWorkflowContractTests(unittest.TestCase):
             "github.event.workflow_run.event == 'pull_request_target'",
             "github.event.workflow_run.head_repository.full_name == github.repository",
             "github.event.workflow_run.pull_requests[0].number != null",
-            "ref: refs/heads/${{ github.event.workflow_run.pull_requests[0].base.ref }}",
+            "ref: ${{ github.event.workflow_run.pull_requests[0].base.sha }}",
             "persist-credentials: false",
-            "PROJECT_SETUP_PAT: ${{ secrets.PROJECT_SETUP_PAT }}",
+            "PROJECT_SETUP_PAT: ${{ vars.PROJECT_SETUP_APP_ID == '' && secrets.PROJECT_SETUP_PAT || '' }}",
             "PROJECT_SETUP_PROJECT_NUMBER: ${{ vars.PROJECT_SETUP_PROJECT_NUMBER }}",
             "python -m project_setup.pr_sync",
         ):

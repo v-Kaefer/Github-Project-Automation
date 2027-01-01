@@ -39,6 +39,8 @@ CORE_REQUIRED_PATHS = (
     "project_setup/cli.py",
     "project_setup/discovery.py",
     "project_setup/runner.py",
+    "project_setup/manifest.py",
+    "project_setup/manifest.schema.json",
     "project_setup/installer.py",
     "project_setup/github.py",
     "project_setup/pr_sync.py",

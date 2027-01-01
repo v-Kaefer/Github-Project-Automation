@@ -8,10 +8,13 @@ from pathlib import Path
 import re
 from typing import Any
 
+from .lifecycle import live_event, local_task, task_phase, vacant_labels
+from .manifest import load_manifest
 from .github import (
     API_BASE,
     GitHubClient,
     GitHubRequestError,
+    mutate_with_readback,
     get_project_pat,
     require_client,
     split_repo,
@@ -23,6 +26,7 @@ from .project import (
     issue_node_id,
     list_project_fields,
     list_project_items,
+    normalized_option as normalized_option,
     option_id,
     update_single_select,
 )
@@ -77,15 +81,22 @@ def load_event(path: str | os.PathLike[str]) -> dict[str, Any]:
 
 
 def load_sync_config(path: str | os.PathLike[str] = "project_setup.json") -> dict[str, Any]:
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    data = load_manifest(path, partial=True)
     configured = data.get("prAutomation", {}).get("sync", {})
     if configured is None:
         configured = {}
     if not isinstance(configured, dict):
         raise ValueError("project_setup.json prAutomation.sync must be an object")
 
+    if "lifecycleVersion" in configured:
+        version = configured["lifecycleVersion"]
+        if type(version) is not int or version != 1 or data.get("schemaVersion") != 1:
+            raise ValueError("lifecycleVersion requires integer 1 and schemaVersion 1")
     result = dict(DEFAULT_SYNC_CONFIG)
     result.update(configured)
+    # The aggregate is a projection. Legacy PR status writes cannot own its fields.
+    if data.get("profile") == "aggregate":
+        result["syncProject"] = False
 
     status = dict(DEFAULT_SYNC_CONFIG["projectStatus"])
     custom_status = configured.get("projectStatus", {})
@@ -123,15 +134,15 @@ def context_from_pull_request(pr: dict[str, Any], action: str = "") -> PullReque
     )
 
 
-def context_from_event(
+def resolve_pull_request_event(
     event: dict[str, Any],
     *,
     client: GitHubClient | None = None,
     repo: str | None = None,
-) -> PullRequestContext:
-    pr = event.get("pull_request")
-    if pr:
-        return context_from_pull_request(pr, event.get("action") or "")
+) -> dict[str, Any]:
+    """Resolve workflow_run once so both routing and writes use the verified PR."""
+    if event.get("pull_request"):
+        return event
 
     workflow_run = event.get("workflow_run")
     if workflow_run:
@@ -142,9 +153,19 @@ def context_from_event(
             raise RuntimeError("Unsupported workflow_run payload: no associated pull request")
         number = int(related_prs[0]["number"])
         live_pr = client.request_json("GET", f"{API_BASE}/repos/{repo}/pulls/{number}")
-        return context_from_pull_request(live_pr, "synchronize")
+        return {"pull_request": live_pr, "action": "synchronize"}
 
     raise RuntimeError("Unsupported event payload: expected pull_request or workflow_run")
+
+
+def context_from_event(
+    event: dict[str, Any],
+    *,
+    client: GitHubClient | None = None,
+    repo: str | None = None,
+) -> PullRequestContext:
+    resolved = resolve_pull_request_event(event, client=client, repo=repo)
+    return context_from_pull_request(resolved["pull_request"], resolved.get("action") or "")
 
 
 def linked_task_number(body: str) -> int | None:
@@ -158,7 +179,7 @@ def parent_issue_number(body: str) -> int | None:
 
 
 def is_same_repository(ctx: PullRequestContext, repo: str) -> bool:
-    return not ctx.head_repo or ctx.head_repo.casefold() == repo.casefold()
+    return bool(ctx.head_repo) and ctx.head_repo.casefold() == repo.casefold()
 
 
 def is_promotion_pull_request(ctx: PullRequestContext, config: dict[str, Any]) -> bool:
@@ -225,15 +246,18 @@ def upsert_sync_comment(
     body: str,
     *,
     dry_run: bool = False,
+    marker: str = SYNC_MARKER,
 ) -> None:
     existing = next(
         (
             comment
             for comment in client.list_issue_comments(repo, pr_number)
-            if SYNC_MARKER in (comment.get("body") or "")
+            if marker in (comment.get("body") or "")
         ),
         None,
     )
+    if existing and existing.get("body") == body:
+        return
     if dry_run:
         verb = "update" if existing else "create"
         print(f"[DRY-RUN] Would {verb} PR Sync comment on PR #{pr_number}")
@@ -310,6 +334,8 @@ def sync_pr_metadata(
         task_labels = sorted(name for name in issue_label_names(task) if name.startswith(prefixes))
         existing = issue_label_names(pr_issue)
         missing = [name for name in task_labels if name not in existing]
+        if config.get("lifecycleVersion"):
+            missing = vacant_labels(task_labels, existing, prefixes) if isinstance(pr_issue.get("labels"), list) else []
         if missing:
             if dry_run:
                 print(f"[DRY-RUN] Would add labels to PR #{ctx.number}: {', '.join(missing)}")
@@ -319,13 +345,17 @@ def sync_pr_metadata(
     if config.get("syncMilestone", True):
         task_milestone = issue_milestone_number(task)
         pr_milestone = issue_milestone_number(pr_issue)
-        if task_milestone is not None and task_milestone != pr_milestone:
+        editable = not config.get("lifecycleVersion") or pr_issue.get("milestone", False) is None
+        if editable and task_milestone is not None and task_milestone != pr_milestone:
             if dry_run:
                 print(f"[DRY-RUN] Would set PR #{ctx.number} milestone to #{task_milestone}")
             else:
                 client.update_issue(repo, ctx.number, {"milestone": task_milestone})
 
     if config.get("syncAssignees", True):
+        if config.get("lifecycleVersion") and (not isinstance(task.get("assignees"), list)
+                                               or not isinstance(pr_issue.get("assignees"), list)):
+            return
         task_assignees = issue_assignee_logins(task)
         if not task_assignees and config.get("assignAuthorWhenTaskUnassigned", True) and ctx.author:
             task_assignees = [ctx.author]
@@ -356,6 +386,15 @@ def sync_parent_relationship(
     parent_number = parent_issue_number(task.get("body") or "")
     if parent_number is None:
         return "no parent reference found."
+    if config.get("lifecycleVersion"):
+        parents = list(PARENT_ISSUE_PATTERN.finditer(task["body"]))
+        parent_line = task["body"][parents[0].start():].splitlines()[0]
+        if (len(parents) != 1 or len(re.findall(r"#\d+", parent_line)) != 1
+                or re.search(r"[^\s(]#\d", parent_line) or task["number"] == parent_number):
+            raise ValueError("Ambiguous or qualified parent reference")
+        children = client.paginated(f"{API_BASE}/repos/{repo}/issues/{parent_number}/sub_issues")
+        if any(child.get("id") and child["id"] == task.get("id") for child in children):
+            return f"linked #{task['number']} under #{parent_number}."
     if dry_run:
         print(f"[DRY-RUN] Would link task #{task['number']} as sub-issue of #{parent_number}")
         return f"would ensure #{task['number']} is a sub-issue of #{parent_number}."
@@ -374,16 +413,41 @@ def sync_parent_relationship(
         raise
 
 
-def normalized_option(value: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "", value.casefold())
-
-
 def status_option_id(field: dict[str, Any], desired: str) -> str | None:
-    desired_normalized = normalized_option(desired)
-    for option in field.get("options", []):
-        if normalized_option(str(option.get("name", ""))) == desired_normalized:
-            return str(option["id"])
     return option_id(field, desired)
+
+
+def current_status(client: GitHubClient, item_id: str, field: dict) -> str | None:
+    query = """
+    query($item:ID!, $name:String!) {
+      node(id:$item) {
+        ... on ProjectV2Item {
+          id isArchived
+          fieldValueByName(name:$name) {
+            ... on ProjectV2ItemFieldSingleSelectValue {
+              optionId field { ... on ProjectV2SingleSelectField { id } }
+            }
+          }
+        }
+      }
+    }
+    """
+    item = client.graphql(query, {"item": item_id, "name": field["name"]}).get("node")
+    if not item or item.get("id") != item_id or item.get("isArchived") is not False or "fieldValueByName" not in item:
+        raise RuntimeError("Missing, archived or unreadable Project item")
+    value = item["fieldValueByName"]
+    if value is None:
+        return None
+    if not value.get("optionId") or (value.get("field") or {}).get("id") != field["id"]:
+        raise RuntimeError("Unexpected Project status field")
+    return value["optionId"]
+
+
+def set_status(client, project, item, field, selected, write):
+    def send():
+        write(client, project, item, field["id"], selected)
+        return True
+    mutate_with_readback(send, lambda: True if current_status(client, item, field) == selected else None)
 
 
 def sync_project_status(
@@ -397,7 +461,7 @@ def sync_project_status(
     owner: str | None = None,
     dry_run: bool = False,
 ) -> str:
-    if not config.get("syncProject", True):
+    if not config.get("enabled", True) or not config.get("syncProject", True):
         return "disabled by configuration."
 
     project_owner = owner or split_repo(repo)[0]
@@ -423,6 +487,8 @@ def sync_project_status(
     task_node = task.get("node_id") or issue_node_id(project_client, repo, int(task["number"]))
     project_items = list_project_items(project_client, str(project["id"]))
     item_id = project_items.get(str(task_node))
+    if item_id and current_status(project_client, item_id, status_field) == selected:
+        return f"synced to `{desired_status}` in Project v2 #{project_number}."
     if not item_id:
         if dry_run:
             print(f"[DRY-RUN] Would add task #{task['number']} to Project v2 #{project_number}")
@@ -436,14 +502,9 @@ def sync_project_status(
             f"to `{desired_status}` in Project v2 #{project_number}"
         )
     else:
-        update_single_select(
-            project_client,
-            str(project["id"]),
-            str(item_id),
-            str(status_field["id"]),
-            selected,
-        )
-    return f"synced to `{desired_status}` in Project v2 #{project_number}."
+        set_status(project_client, str(project["id"]), str(item_id), status_field, selected, update_single_select)
+    action = "would sync" if dry_run else "synced"
+    return f"{action} to `{desired_status}` in Project v2 #{project_number}."
 
 
 def project_number_from_value(value: int | None) -> int | None:
@@ -469,11 +530,13 @@ def apply_pr_sync(
     owner: str | None = None,
     dry_run: bool = False,
 ) -> int:
-    ctx = context_from_event(event, client=client, repo=repo)
-
     if not config.get("enabled", True):
         print("PR Sync is disabled by project_setup.json.")
         return 0
+    lifecycle = config.get("lifecycleVersion") == 1
+    if lifecycle:
+        event = live_event(client, repo, event).payload()
+    ctx = context_from_event(event, client=client, repo=repo)
     if not is_same_repository(ctx, repo):
         print("Skipping PR Sync for a fork pull request.")
         return 0
@@ -481,7 +544,7 @@ def apply_pr_sync(
         print(f"Skipping PR Sync for promotion PR {ctx.head_ref} -> {ctx.base_ref}.")
         return 0
 
-    task_number = linked_task_number(ctx.body)
+    task_number = local_task(ctx.body, repo) if lifecycle else linked_task_number(ctx.body)
     if task_number is None:
         message = "No linked implementation task was found in the pull request body."
         upsert_sync_comment(client, repo, ctx.number, render_failure_comment(message), dry_run=dry_run)
@@ -493,11 +556,19 @@ def apply_pr_sync(
         upsert_sync_comment(client, repo, ctx.number, render_failure_comment(message), dry_run=dry_run)
         return 1
 
-    pr_issue = client.get_issue(repo, ctx.number)
-    sync_pr_metadata(client, repo, ctx, task, pr_issue, config, dry_run=dry_run)
-    parent_note = sync_parent_relationship(client, repo, task, config, dry_run=dry_run)
-
     desired_status = project_status_for_context(ctx, config)
+    if lifecycle and config.get("syncProject", True):
+        stage = task_phase(client, repo, task_number, current=event["pull_request"],
+                           promotion_paths=config.get("promotionPaths", []))
+        if stage is None:
+            raise ValueError("No verified PR for linked task")
+        desired_status = config["projectStatus"][stage]
+    pr_issue = client.get_issue(repo, ctx.number)
+    if lifecycle and ctx.action == "closed" and not ctx.merged:
+        parent_note = "unchanged after cancellation."
+    else:
+        parent_note = sync_parent_relationship(client, repo, task, config, dry_run=dry_run)
+        sync_pr_metadata(client, repo, ctx, task, pr_issue, config, dry_run=dry_run)
     if not config.get("syncProject", True):
         project_note = "disabled by configuration."
     elif project_number is None:
@@ -525,7 +596,7 @@ def apply_pr_sync(
         client,
         repo,
         ctx.number,
-        render_success_comment(ctx, task_number, desired_status, project_note, parent_note),
+        render_success_comment(ctx, task_number, project_status_for_context(ctx, config), project_note, parent_note),
         dry_run=dry_run,
     )
     return 0
@@ -572,9 +643,12 @@ def main(argv: list[str] | None = None) -> int:
     if not args.event_path:
         raise SystemExit("Missing --event-path or GITHUB_EVENT_PATH")
 
-    client = require_client()
-    project_pat = get_project_pat()
-    project_client = GitHubClient(project_pat) if project_pat else None
+    client = require_client(args.repo)
+    if client.source == "github-app":
+        project_client = client
+    else:
+        project_pat = get_project_pat()
+        project_client = GitHubClient(project_pat) if project_pat else None
     return apply_pr_sync_from_path(
         client,
         args.repo,

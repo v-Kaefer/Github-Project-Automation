@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "entries": [
+    {"id":"FEAT-01","kind":"feature","document":"docs/INDEX.md","paths":["src/**"],"refs":[]},
+    {"id":"PAGE-01","kind":"page","document":"docs/STATE.md","paths":["src/cart/**/*.py"],"refs":["ADR-01"]},
+    {"id":"ADR-01","kind":"adr","document":"README.md","paths":[],"refs":["LESSON-01"]},
+    {"id":"LESSON-01","kind":"lesson","document":"AGENTS.md","paths":[],"refs":["PAGE-01"]}
+  ]
+}

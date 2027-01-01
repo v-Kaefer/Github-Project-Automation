@@ -2,16 +2,17 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from pathlib import Path
 import re
 import tempfile
 import urllib.parse
 
+from live_helpers import delete_project, sandbox_client
 from project_setup.github import API_BASE, GitHubClient, split_repo
 from project_setup.labels import sync_labels
 from project_setup.milestones import sync_milestones
 from project_setup.project import create_project, list_project_fields, resolve_owner_type, sync_project
+from project_setup.project_lookup import list_owner_projects
 
 
 QA_LABEL_PREFIX = "qa:run-"
@@ -21,38 +22,6 @@ QA_PROJECT_PREFIX = "QA validation "
 
 def write_json(path: Path, payload: object) -> None:
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-
-
-def list_projects(client: GitHubClient, owner: str, owner_type: str) -> list[dict]:
-    query = f"""
-    query($login:String!, $cursor:String) {{
-      {owner_type}(login:$login) {{
-        projectsV2(first:100, after:$cursor) {{
-          pageInfo {{ hasNextPage endCursor }}
-          nodes {{ id number title url }}
-        }}
-      }}
-    }}
-    """
-    projects: list[dict] = []
-    cursor = None
-    while True:
-        data = client.graphql(query, {"login": owner, "cursor": cursor})
-        node = data.get(owner_type)
-        if not node:
-            return projects
-        page = node["projectsV2"]
-        projects.extend(project for project in page["nodes"] if project)
-        if not page["pageInfo"]["hasNextPage"]:
-            return projects
-        cursor = page["pageInfo"]["endCursor"]
-
-
-def project_by_title(client: GitHubClient, owner: str, title: str, owner_type: str) -> dict | None:
-    for project in list_projects(client, owner, owner_type):
-        if project.get("title") == title:
-            return project
-    return None
 
 
 def find_label(client: GitHubClient, repo: str, name: str) -> list[dict]:
@@ -76,33 +45,6 @@ def delete_milestone(client: GitHubClient, repo: str, number: int) -> None:
     client.request_json("DELETE", f"{API_BASE}/repos/{repo}/milestones/{number}")
 
 
-def delete_project(client: GitHubClient, project_id: str) -> None:
-    mutation = """
-    mutation($project:ID!) {
-      deleteProjectV2(input:{projectId:$project}) { projectV2 { id } }
-    }
-    """
-    client.graphql(mutation, {"project": project_id})
-
-
-def require_sandbox(repo: str) -> None:
-    current_repo = os.getenv("GITHUB_REPOSITORY", "").strip()
-    if not repo:
-        raise SystemExit("QA_REPOSITORY is missing. Configure it as an Environment variable in `qa`.")
-    if "/" not in repo:
-        raise SystemExit("QA_REPOSITORY must use owner/repository format.")
-    if current_repo and repo.casefold() == current_repo.casefold():
-        raise SystemExit(
-            "Refusing live Q.A test against the source repository. "
-            "Configure QA_REPOSITORY to a dedicated disposable sandbox repository."
-        )
-    if not os.getenv("PROJECT_SETUP_PAT", "").strip():
-        raise SystemExit(
-            "QA_PROJECT_SETUP_PAT is missing. Configure it in the `qa` GitHub Environment; "
-            "the workflow maps it to PROJECT_SETUP_PAT only for the live sandbox job."
-        )
-
-
 def cleanup_stale_resources(
     client: GitHubClient,
     repo: str,
@@ -117,7 +59,7 @@ def cleanup_stale_resources(
     errors: list[str] = []
     deleted = {"projects": 0, "milestones": 0, "labels": 0}
 
-    for project in list_projects(client, owner, owner_type):
+    for project in list_owner_projects(client, owner, owner_type=owner_type):
         title = str(project.get("title") or "")
         if not title.startswith(QA_PROJECT_PREFIX) or title == keep_project:
             continue
@@ -162,20 +104,16 @@ def cleanup_resources(
     *,
     label_name: str,
     milestone_title: str,
-    project_title: str,
     project_id: str | None,
     milestone_number: int | None,
 ) -> list[str]:
     errors: list[str] = []
 
     try:
-        cleanup_project_id = project_id
-        if not cleanup_project_id:
-            project = project_by_title(client, owner, project_title, owner_type)
-            cleanup_project_id = project["id"] if project else None
-        if cleanup_project_id:
-            delete_project(client, cleanup_project_id)
-            if project_by_title(client, owner, project_title, owner_type):
+        if project_id:
+            delete_project(client, project_id)
+            projects = list_owner_projects(client, owner, owner_type=owner_type)
+            if any(project["id"] == project_id for project in projects):
                 raise RuntimeError("Project still exists after deleteProjectV2")
             print("cleanup_project=passed")
     except Exception as exc:
@@ -212,9 +150,7 @@ def main() -> int:
     parser.add_argument("--run-id", required=True)
     args = parser.parse_args()
 
-    require_sandbox(args.repo)
-    token = os.environ["PROJECT_SETUP_PAT"].strip()
-    client = GitHubClient(token)
+    client = sandbox_client(args.repo)
     owner, _ = split_repo(args.repo)
     owner_type = resolve_owner_type(client, owner)
     suffix = re.sub(r"[^A-Za-z0-9_.-]+", "-", args.run_id).strip("-")[:40] or "manual"
@@ -299,10 +235,7 @@ def main() -> int:
                     ],
                 },
             )
-            create_project(client, args.repo, str(project_file), dry_run=False, owner_type=owner_type)
-            project = project_by_title(client, owner, project_title, owner_type)
-            if not project:
-                raise RuntimeError("Project v2 creation verification failed")
+            project = create_project(client, args.repo, str(project_file), dry_run=False, owner_type=owner_type)
             created_project_id = project["id"]
 
             sync_project(
@@ -341,7 +274,6 @@ def main() -> int:
         owner_type,
         label_name=label_name,
         milestone_title=milestone_title,
-        project_title=project_title,
         project_id=created_project_id,
         milestone_number=created_milestone_number,
     )

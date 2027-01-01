@@ -1,0 +1,89 @@
+{
+  "destination": {
+    "nodeId": "PVT_summary",
+    "owner": "example",
+    "number": 30
+  },
+  "sources": [
+    {
+      "project": {
+        "nodeId": "PVT_web",
+        "owner": "example",
+        "number": 10
+      },
+      "repositories": [
+        "example/web"
+      ],
+      "fields": [
+        {
+          "from": {
+            "id": "status_web",
+            "type": "single_select"
+          },
+          "to": {
+            "id": "status_summary",
+            "type": "single_select"
+          },
+          "ownership": "source",
+          "clear": "preserve",
+          "options": {
+            "web_planned": "summary_todo",
+            "web_finished": "summary_done"
+          }
+        },
+        {
+          "from": {
+            "id": "due_web",
+            "type": "date"
+          },
+          "to": {
+            "id": "due_summary",
+            "type": "date"
+          },
+          "ownership": "source",
+          "clear": "preserve"
+        }
+      ]
+    },
+    {
+      "project": {
+        "nodeId": "PVT_api",
+        "owner": "example",
+        "number": 11
+      },
+      "repositories": [
+        "example/api"
+      ],
+      "fields": [
+        {
+          "from": {
+            "id": "status_api",
+            "type": "single_select"
+          },
+          "to": {
+            "id": "status_summary",
+            "type": "single_select"
+          },
+          "ownership": "source",
+          "clear": "preserve",
+          "options": {
+            "api_planned": "summary_todo",
+            "api_finished": "summary_done"
+          }
+        },
+        {
+          "from": {
+            "id": "due_api",
+            "type": "date"
+          },
+          "to": {
+            "id": "due_summary",
+            "type": "date"
+          },
+          "ownership": "source",
+          "clear": "preserve"
+        }
+      ]
+    }
+  ]
+}

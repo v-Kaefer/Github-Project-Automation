@@ -14,6 +14,15 @@ O foco é configurar com segurança labels, milestones, issues, sub-issues, guar
 
 Se uma IA for realizar ou conduzir o setup, forneça a ela o arquivo [`AI_SETUP_GUIDE.md`](AI_SETUP_GUIDE.md). Esse guia orienta o agente a inspecionar padrões existentes antes de perguntar, parar em checkpoints manuais/de credenciais/live, verificar novamente alterações feitas pelo usuário e evitar criação duplicada de recursos.
 
+### Perfis do manifesto
+
+Use `python -m project_setup config validate` para validar a configuração local.
+O perfil padrão `core` aceita manifestos antigos. O perfil opcional `aggregate`
+declara a autoridade de cada origem e suspende a escrita de status pelo PR Sync.
+Veja o [guia de migração e consulta de autoridade](docs/repo/manifest.pt-BR.md).
+
+Consulte o [handoff da candidata de piloto](docs/releases/0.3.0rc1.md) para comandos, resultados e rollback.
+
 ## 1. Visão geral
 
 O GitHub Project Setup foi pensado para ser incorporado ao repositório-alvo e operado a partir dele. O pacote instalado continua legível e editável, sem depender de um serviço remoto opaco.

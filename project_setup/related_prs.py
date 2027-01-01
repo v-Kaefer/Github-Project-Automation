@@ -10,8 +10,9 @@ import re
 from typing import Any
 import urllib.parse
 
+from .manifest import load_manifest
 from .github import API_BASE, GitHubClient, require_client
-from .pr_sync import PullRequestContext, context_from_event, load_sync_config
+from .pr_sync import PullRequestContext, context_from_event, is_same_repository, load_sync_config
 
 
 RELATED_PRS_MARKER = "<!-- project-setup-related-prs -->"
@@ -64,7 +65,7 @@ class RelatedPrDetection:
 
 
 def load_project_config(path: str | os.PathLike[str] = "project_setup.json") -> dict[str, Any]:
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    return load_manifest(path, partial=True)
 
 
 def load_related_prs_config(path: str | os.PathLike[str] = "project_setup.json") -> dict[str, Any]:
@@ -532,8 +533,10 @@ def apply_promotion_sync(
     config_path: str | os.PathLike[str] = "project_setup.json",
     dry_run: bool = False,
 ) -> int:
+    if not load_sync_config(config_path).get("enabled", True):
+        return 0
     ctx = context_from_event(event, client=client, repo=repo)
-    if not is_promotion_context(ctx, config_path):
+    if not is_same_repository(ctx, repo) or not is_promotion_context(ctx, config_path):
         return 0
 
     config = load_related_prs_config(config_path)
@@ -590,7 +593,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if not args.repo:
         raise SystemExit("Missing --repo or GITHUB_REPOSITORY")
-    client = require_client()
+    client = require_client(args.repo)
     if args.command == "validate":
         findings = validate_promotion_context(client, args.repo, args.pr_number, config_path=args.config)
         for finding in findings:

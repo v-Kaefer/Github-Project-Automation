@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -52,6 +53,39 @@ def run_command(command: list[str], cwd: Path) -> subprocess.CompletedProcess[st
 
 
 class QaCliEndToEndTests(unittest.TestCase):
+    def test_aggregate_profile_runs_offline_with_embedded_schema(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "aggregate"
+            args = ["init", "--target", str(target), "--source", str(ROOT), "--profile", "aggregate",
+                    "--aggregate-file", str(ROOT / "config/project/aggregate.example.json")]
+            preview = run_cli(*args, "--dry-run")
+            self.assertEqual(preview.returncode, 0, preview.stderr)
+            self.assertFalse(target.exists())
+            installed = run_cli(*args, "--live")
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+            self.assertTrue((target / "project_setup/manifest.schema.json").is_file())
+            config = target / "project_setup.json"
+            original = config.read_bytes()
+            for command in (("config", "validate"), ("doctor",)):
+                result = run_cli(*command, cwd=target)
+                self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                self.assertIn("schemaVersion=1 profile=aggregate sources=2 repositories=2 mappings=4", result.stdout)
+            for project, expected in [("PVT_web", True), ("PVT_summary", False)]:
+                result = run_cli("config", "ownership", "--repo", "example/web", "--project-id", project,
+                                 "--field-id", "status_web", cwd=target)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["managed"], expected)
+            again = run_cli(*args, "--live")
+            self.assertEqual(again.returncode, 0, again.stderr)
+            self.assertIn("copied=0", again.stdout)
+            self.assertEqual(config.read_bytes(), original)
+            broken = json.loads(original)
+            broken["aggregate"]["sources"][0]["project"] = broken["aggregate"]["destination"]
+            config.write_text(json.dumps(broken), encoding="utf-8")
+            failed = run_cli("config", "validate", cwd=target)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("aggregate.sources[0].project", failed.stderr)
+
     def test_install_dry_run_does_not_create_target(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             target = Path(temporary_directory) / "not-created"

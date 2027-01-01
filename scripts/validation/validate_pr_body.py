@@ -13,9 +13,9 @@ from project_setup.pr_validation import upsert_validation_comment, validate_pull
 
 
 def read_pull_request(args: argparse.Namespace) -> dict | None:
-    if not args.repo or not args.pr_number or not get_token():
+    if not args.repo or not args.pr_number or not get_token(args.repo):
         return None
-    return require_client().request_json(
+    return require_client(args.repo).request_json(
         "GET",
         f"{API_BASE}/repos/{args.repo}/pulls/{args.pr_number}",
     )
@@ -26,8 +26,8 @@ def read_body(args: argparse.Namespace, pull_request: dict | None = None) -> str
         return Path(args.file).read_text(encoding="utf-8")
     if pull_request is not None:
         return pull_request.get("body") or ""
-    if args.repo and args.pr_number and get_token():
-        return require_client().get_issue(args.repo, args.pr_number).get("body") or ""
+    if args.repo and args.pr_number and get_token(args.repo):
+        return require_client(args.repo).get_issue(args.repo, args.pr_number).get("body") or ""
     if os.getenv("PR_BODY") is not None:
         return os.environ["PR_BODY"]
     if not sys.stdin.isatty():
@@ -70,7 +70,7 @@ def main() -> int:
         if not args.repo or not args.pr_number:
             print("--comment requires --repo and --pr-number", file=sys.stderr)
             return 2
-        upsert_validation_comment(require_client(), args.repo, args.pr_number, findings)
+        upsert_validation_comment(require_client(args.repo), args.repo, args.pr_number, findings)
     return 1 if findings else 0
 
 

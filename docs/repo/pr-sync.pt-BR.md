@@ -11,7 +11,15 @@ PR de implementação -> project_setup.pr_sync + membership do PR no Project
 PR de promoção      -> project_setup.promotion_sync
 ```
 
-A sincronização normal ocorre somente após Guardrails bem-sucedido via `workflow_run`, sempre relendo o PR vivo.
+Após o sucesso dos Guardrails, o roteador consulta o PR uma vez por `workflow_run`.
+O roteamento e a sincronização usam essa mesma leitura. O roteador ignora forks
+e eventos sem repositório de origem verificável antes de consultar o Project.
+
+`prAutomation.sync.enabled: false` desativa a sincronização de implementação e
+promoção, inclusive a inclusão de PRs no Project e os links de retorno.
+`syncProject: false` desativa apenas a descoberta e as atualizações do Project.
+Autofill e Guardrails são independentes. O dry-run pode consultar o GitHub e
+mostra as mudanças propostas sem aplicá-las.
 
 ## Arquitetura
 
@@ -90,7 +98,11 @@ Promotion Sync lê o manifesto validado `## Related PRs` e nunca escolhe a prime
 3. adiciona/atualiza o PR de promoção no Project v2;
 4. mantém backlinks específicos por estágio.
 
-Famílias de labels gerenciadas usam consenso; defaults: `type:`, `priority:` e `test:`. Valor ausente/conflitante é relatado, não adivinhado. Milestone também exige unanimidade. Assignees usam união deduplicada.
+Cada família de labels gerenciada (`type:`, `priority:` e `test:` por padrão)
+exige unanimidade, independentemente das outras. Um valor ausente ou divergente
+preserva a família ou o milestone atual. Dados incompletos do PR de destino
+também impedem a substituição do campo. O resumo registra os conflitos.
+O GPA reúne os responsáveis sem duplicá-los.
 
 ## Resolução do Project v2
 
