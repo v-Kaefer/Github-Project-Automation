@@ -39,6 +39,7 @@ from .project import (
 )
 from .pr_validation import upsert_validation_comment, validate_pull_request
 from .runner import load_project_setup_config, run_project_setup
+from .queueing import register_queue
 from .rulesets import apply_rulesets, plan_rulesets
 
 
@@ -359,6 +360,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_aggregate(subcommands)
     register_cross_repo(subcommands)
     register_guard(subcommands)
+    register_queue(subcommands)
     register_knowledge(subcommands)
     config = subcommands.add_parser("config", help="Validate or migrate a manifest offline")
     commands = config.add_subparsers(dest="config_command", required=True)
