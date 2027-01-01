@@ -96,6 +96,7 @@ Configure the Environment with:
 | Type | Name | Value |
 | --- | --- | --- |
 | Environment variable | `QA_REPOSITORY` | Dedicated disposable repository in `owner/repository` format |
+| Environment variable | `QA_APPROVED_SHA` | Full head SHA approved by a maintainer before access to the sandbox |
 | Environment secret | `QA_PROJECT_SETUP_PAT` | PAT with the repository and Project v2 permissions required by the current implementation |
 
 The workflow maps `QA_PROJECT_SETUP_PAT` to `PROJECT_SETUP_PAT` only inside the live test job. Secret values are never printed.

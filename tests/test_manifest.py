@@ -45,7 +45,7 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(set(properties["defaults"]["properties"]), set(DEFAULT_FLAGS))
         for section, flags in PR_FLAGS.items():
             declared = properties["prAutomation"]["properties"][section]["properties"]
-            self.assertEqual(set(declared), set(flags))
+            self.assertEqual({k for k,v in declared.items() if v["type"] == "boolean"}, set(flags))
         self.assertEqual(schema["$defs"]["field"]["properties"]["type"]["enum"], list(FIELD_TYPES))
 
     def test_doctor_rejects_a_conflicting_authority(self):

@@ -99,6 +99,7 @@ Configure no Environment:
 | Tipo | Nome | Valor |
 | --- | --- | --- |
 | Environment variable | `QA_REPOSITORY` | Repositório descartável dedicado em formato `owner/repository` |
+| Environment variable | `QA_APPROVED_SHA` | SHA completo da revisão aprovada por um mantenedor antes de acessar o sandbox |
 | Environment secret | `QA_PROJECT_SETUP_PAT` | PAT com as permissões de repositório e Project v2 necessárias pela implementação atual |
 
 O workflow mapeia `QA_PROJECT_SETUP_PAT` para `PROJECT_SETUP_PAT` somente dentro do job live. O valor do secret nunca é impresso.

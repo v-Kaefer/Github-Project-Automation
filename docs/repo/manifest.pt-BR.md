@@ -1,8 +1,7 @@
 # Manifesto, perfis e autoridade dos campos
 
 O GPA-03 valida a configuração local. A consulta de autoridade lê apenas o
-manifesto. A confirmação de IDs no GitHub e a reconciliação do quadro
-agregado ficam para GPA-04 e GPA-05.
+manifesto. A [projeção do agregado](aggregate.pt-BR.md) tem validação remota própria.
 
 ## Compatibilidade e migração
 
@@ -38,7 +37,7 @@ de sucesso, 1 para configuração inválida e 2 para argumentos inválidos.
 | `aggregate` | Declarar um destino e uma ou mais origens | Exige o bloco `aggregate`. Desativa a escrita de status de Project pelo PR Sync, inclusive quando `syncProject` foi herdado como verdadeiro. Os demais módulos mantêm suas configurações. |
 
 A seleção do perfil não concede permissões. Os comandos explícitos de setup
-e de Project continuam independentes. O GPA-03 não envia dados ao agregado.
+e de Project continuam independentes. A declaração por si só não envia dados ao agregado.
 
 O [exemplo](../../config/project/aggregate.example.json) contém duas origens e
 IDs fictícios. O arquivo representa o conteúdo da propriedade `aggregate`.
@@ -87,8 +86,7 @@ O uso de `--force` substitui arquivos gerenciados.
 - `clear: preserve` mantém o destino se faltar um valor. A alternativa
   `when_source_empty` declara intenção de limpar somente após leitura completa
   e confirmação de um valor realmente vazio na origem. Falhas de leitura,
-  falta de permissão e opção desconhecida nunca autorizam limpeza. As duas
-  políticas são declarativas nesta etapa.
+  falta de permissão e opção desconhecida nunca autorizam limpeza. O comando `aggregate` aplica essa política apenas com um plano confirmado.
 
 ## Retorno à configuração anterior
 

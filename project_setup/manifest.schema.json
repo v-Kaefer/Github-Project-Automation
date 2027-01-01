@@ -83,6 +83,10 @@
             },
             "skipPromotionPullRequests": {
               "type": "boolean"
+            },
+            "lifecycleVersion": {
+              "type": "integer",
+              "const": 1
             }
           }
         },
@@ -100,6 +104,55 @@
             },
             "inheritBodyReferences": {
               "type": "boolean"
+            }
+          }
+        },
+        "crossRepo": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "routes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "source",
+                  "target"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "source": {
+                    "type": "string"
+                  },
+                  "target": {
+                    "type": "string"
+                  },
+                  "assignees": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "labels": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "milestones": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
             }
           }
         }
