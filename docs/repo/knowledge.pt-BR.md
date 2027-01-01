@@ -40,3 +40,23 @@ python -m project_setup knowledge context --root ./demo --diff HEAD~1 --head HEA
 ```
 
 A comparação usa duas revisões locais, com `HEAD` como destino padrão, e o mapa da árvore atual. Inclui exclusões e os dois caminhos de renomeações. Mudanças sem commit podem ser passadas como caminhos explícitos. Para alterações sensíveis, revise o mapa em uma cópia confiável antes de consumir os documentos.
+
+## Rascunho para revisão humana
+
+Execute na raiz Git preparada com o perfil de knowledge. Os dois commits
+precisam existir localmente. A URL do PR é uma referência fornecida pelo
+autor, sem verificação remota.
+
+```sh
+python -m project_setup knowledge draft --root . --diff HEAD~1 --head HEAD --dry-run
+python -m project_setup knowledge draft --root . --diff HEAD~1 --head HEAD --apply
+```
+
+O JSON inclui `schemaVersion`, revisões completas, `pr` opcional, caminhos,
+IDs, documentos, cobertura, caminho de saída e estado. Use `--pr URL` para
+vincular a evidência. O rascunho contém apenas referências, os dados do diff
+e uma lista de revisão. Atribua decisões e aprendizados manualmente.
+`preview`, `created`, `empty` e `unchanged` retornam 0. Um arquivo editado
+ou criado por outro processo é preservado e retorna 1. Argumentos inválidos
+retornam 2. Exclua apenas o arquivo gerado após preservar qualquer contribuição.
+Mudanças restritas a `docs/drafts/` não geram outros rascunhos.

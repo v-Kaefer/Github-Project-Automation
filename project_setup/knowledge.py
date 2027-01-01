@@ -183,6 +183,8 @@ def _command(args) -> int:
 def register_knowledge(subcommands) -> None:
     parser = subcommands.add_parser("knowledge", help="Manage optional local knowledge documents")
     commands = parser.add_subparsers(dest="knowledge_command", required=True)
+    from .knowledge_draft import register_draft
+    register_draft(commands)
     for action in ("init", "validate", "context"):
         command = commands.add_parser(action)
         command.add_argument("--root", type=Path, default=Path("."))
