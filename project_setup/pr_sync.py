@@ -249,6 +249,8 @@ def upsert_sync_comment(
         ),
         None,
     )
+    if existing and existing.get("body") == body:
+        return
     if dry_run:
         verb = "update" if existing else "create"
         print(f"[DRY-RUN] Would {verb} PR Sync comment on PR #{pr_number}")
@@ -393,6 +395,32 @@ def status_option_id(field: dict[str, Any], desired: str) -> str | None:
     return option_id(field, desired)
 
 
+def current_status(client: GitHubClient, item_id: str, field: dict) -> str | None:
+    query = """
+    query($item:ID!, $name:String!) {
+      node(id:$item) {
+        ... on ProjectV2Item {
+          id isArchived
+          fieldValueByName(name:$name) {
+            ... on ProjectV2ItemFieldSingleSelectValue {
+              optionId field { ... on ProjectV2SingleSelectField { id } }
+            }
+          }
+        }
+      }
+    }
+    """
+    item = client.graphql(query, {"item": item_id, "name": field["name"]}).get("node")
+    if not item or item.get("id") != item_id or item.get("isArchived") is not False or "fieldValueByName" not in item:
+        raise RuntimeError("Missing, archived or unreadable Project item")
+    value = item["fieldValueByName"]
+    if value is None:
+        return None
+    if not value.get("optionId") or (value.get("field") or {}).get("id") != field["id"]:
+        raise RuntimeError("Unexpected Project status field")
+    return value["optionId"]
+
+
 def sync_project_status(
     project_client: GitHubClient,
     repo: str,
@@ -430,6 +458,8 @@ def sync_project_status(
     task_node = task.get("node_id") or issue_node_id(project_client, repo, int(task["number"]))
     project_items = list_project_items(project_client, str(project["id"]))
     item_id = project_items.get(str(task_node))
+    if item_id and current_status(project_client, item_id, status_field) == selected:
+        return f"synced to `{desired_status}` in Project v2 #{project_number}."
     if not item_id:
         if dry_run:
             print(f"[DRY-RUN] Would add task #{task['number']} to Project v2 #{project_number}")

@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from .github import GitHubClient, split_repo
-from .pr_sync import PullRequestContext, status_option_id
+from .pr_sync import PullRequestContext, current_status, status_option_id
 from .project import add_issue_to_project, find_project, list_project_fields, update_single_select
 
 
@@ -82,6 +82,8 @@ def sync_pull_request_project_status(
 
     current_items = list_project_content_items(project_client, str(project["id"]))
     item_id = current_items.get(pr_node)
+    if item_id and current_status(project_client, item_id, status_field) == selected:
+        return f"{label} #{ctx.number} synced to `{desired_status}` in Project v2 #{project_number}."
     if not item_id:
         if dry_run:
             print(f"[DRY-RUN] Would add {label} #{ctx.number} to Project v2 #{project_number}")

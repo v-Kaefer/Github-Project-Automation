@@ -65,6 +65,9 @@ class PullRequestProjectSyncTests(unittest.TestCase):
 
     def test_existing_project_item_is_idempotent(self):
         client = Mock(spec=GitHubClient)
+        client.graphql.return_value = {"node": {"id": "existing-item", "isArchived": False, "fieldValueByName": {
+            "field": {"id": "status-field"}, "optionId": "review-option",
+        }}}
         status_field = {
             "id": "status-field",
             "name": "Status",
@@ -88,7 +91,33 @@ class PullRequestProjectSyncTests(unittest.TestCase):
                 owner="owner",
             )
         add_item.assert_not_called()
-        update_status.assert_called_once()
+        update_status.assert_not_called()
+
+    def test_repeated_status_events_write_once_for_task_pr_and_promotion(self):
+        for sync in (sync_project_status, sync_pull_request_project_status, sync_promotion_project_status):
+            client = Mock(spec=GitHubClient)
+            value = {"field": {"id": "F"}, "optionId": "OLD"}
+            client.graphql.return_value = {"node": {"id": "I", "isArchived": False, "fieldValueByName": value}}
+            field = {"id": "F", "name": "Status", "options": [{"id": "R", "name": "In review"}]}
+            task = sync is sync_project_status
+            prefix = "project_setup.pr_sync." if task else "project_setup.pr_project_sync."
+            def write(*args):
+                value["optionId"] = args[-1]
+            with (
+                self.subTest(sync=sync.__name__),
+                patch(prefix + "find_project", return_value={"id": "P"}),
+                patch(prefix + "list_project_fields", return_value=[field]),
+                patch(prefix + ("list_project_items" if task else "list_project_content_items"), return_value={"N": "I"}),
+                patch(prefix + "update_single_select", side_effect=write) as update,
+            ):
+                args = [client, "owner/repo", *([] if task else [self.context()]), {"number": 73, "node_id": "N"},
+                        6, "In review", {"syncProject": True}]
+                self.assertEqual(sync(*args), sync(*args))
+                update.assert_called_once_with(client, "P", "I", "F", "R")
+                del client.graphql.return_value["node"]["fieldValueByName"]
+                with self.assertRaises(RuntimeError):
+                    sync(*args)
+                self.assertEqual(update.call_count, 1)
 
     @patch.dict("os.environ", {"PROJECT_SETUP_OWNER_TYPE": ""})
     def test_dry_run_notes_only_describe_the_plan(self):
