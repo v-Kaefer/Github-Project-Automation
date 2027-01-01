@@ -85,6 +85,8 @@ jobs:
   qa-live:
     name: live-qa-after-guardrails
     needs: validate-pr
+    permissions:
+      contents: read
     if: >-
       needs.validate-pr.result == 'success' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
@@ -94,7 +96,6 @@ jobs:
     with:
       checkout_ref: refs/heads/Q.A
       pr_number: ${{ github.event.pull_request.number }}
-    secrets: inherit
 
   qa-deployment-cleanup:
     name: clean-old-qa-deployments

@@ -80,6 +80,28 @@ class QaWorkflowContractTests(unittest.TestCase):
         self.assertIn("github.event.pull_request.base.ref == 'main'", metadata)
         self.assertIn("uses: ./.github/workflows/qa-live.yml", metadata)
 
+    def test_live_candidate_is_verified_before_install_and_sandbox_credentials(self):
+        live = self.read(".github/workflows/qa-live.yml")
+        caller = self.read(".github/workflows/pr-metadata.yml")
+        self.assertIn("checkout_ref: refs/heads/Q.A", caller)
+        self.assertNotIn("secrets: inherit", caller)
+        self.assertIn("HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}", live)
+        self.assertIn("EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}", live)
+        self.assertLess(live.index('"$HEAD_REPO" != "$GITHUB_REPOSITORY"'), live.index("actions/checkout"))
+        self.assertLess(live.index('"$CHECKOUT_REF" != "refs/heads/Q.A"'), live.index("actions/checkout"))
+        self.assertLess(live.index("actions/checkout"), live.index("git rev-parse HEAD"))
+        self.assertLess(live.index('"$candidate" != "$EXPECTED_SHA"'), live.index("pip install"))
+        self.assertLess(live.index('"$candidate" != "$EXPECTED_SHA"'), live.index("secrets.QA_PROJECT_SETUP_PAT"))
+        self.assertIn('"${QA_REPOSITORY,,}" == "${GITHUB_REPOSITORY,,}"', live)
+
+    def test_live_pr_number_is_validated_and_never_interpolated_in_shell(self):
+        live = self.read(".github/workflows/qa-live.yml")
+        self.assertEqual(live.count("${{ inputs.pr_number }}"), 1)
+        self.assertIn("PR_NUMBER: ${{ inputs.pr_number }}", live)
+        self.assertIn('! "$PR_NUMBER" =~ ^[1-9][0-9]*$', live)
+        self.assertIn('"$PR_NUMBER" != "$EVENT_PR_NUMBER"', live)
+        self.assertEqual(live.count('--run-id "pr-${PR_NUMBER}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"'), 5)
+
     def test_live_sandbox_prunes_only_prefixed_stale_resources(self):
         text = self.read("tests/qa/live_sandbox.py")
         for expected in (

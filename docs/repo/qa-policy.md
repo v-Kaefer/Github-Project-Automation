@@ -42,9 +42,18 @@ This workflow must not require GitHub write credentials. The final `qa-gate` job
 
 ## Q.A gate 2: live sandbox validation
 
-`.github/workflows/qa-live.yml` runs after a push to `Q.A` and can also be dispatched manually.
+`pr-metadata.yml` calls `qa-live.yml` only after successful PR validation on a
+same-repository `Q.A -> main` pull request. A push to `Q.A` runs deterministic
+validation. Live Q.A has no standalone dispatch.
 
-It uses a dedicated GitHub Environment named `qa`.
+The live workflow checks the PR number, source repository and branch pair,
+then verifies that the checkout of `refs/heads/Q.A` matches the event's head
+SHA before running any candidate code. A stale run fails. Review the exact
+commit before approving access to the `qa` environment. Restrict writes to
+`Q.A` to trusted maintainers. SHA equality alone does not establish trust.
+
+The caller grants read access to contents. The reusable job takes its credential
+from the [job environment](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows).
 
 Configure the Environment with:
 
@@ -61,17 +70,13 @@ For stronger isolation, use a dedicated Q.A/bot GitHub account that owns or only
 
 ### Live resources tested
 
-Each run creates uniquely named temporary resources:
-
-- one label;
-- one milestone;
-- one Project v2 with custom fields.
-
-For labels and milestones, the test performs create -> verify -> update -> verify -> repeat sync -> verify a single resource remains.
-
-For Project v2, the test creates the Project, synchronizes it twice, verifies custom fields are not duplicated, and reads the remote state after synchronization.
-
-The live workflow removes the temporary label, milestone, and Project before finishing. Cleanup failures fail the Q.A job. The stable check name is `qa-live-gate`.
+The five steps cover label, milestone and Project provisioning, structured
+PR metadata, implementation PR membership, promotion metadata and lifecycle,
+and native Development linkage. They create disposable branches, commits,
+issues and PRs, including a promotion merge inside the sandbox. Closed issues
+and PRs remain in its history. Temporary branches, labels, milestones and
+Projects are cleaned up. Check both `qa-live-gate` and the caller's separate
+deployment cleanup job. After cancellation, inspect the sandbox for leftovers.
 
 ## Manual issue-generation test
 

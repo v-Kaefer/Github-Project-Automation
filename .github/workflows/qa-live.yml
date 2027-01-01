@@ -27,12 +27,46 @@ jobs:
     environment:
       name: qa
       deployment: false
+    env:
+      PR_NUMBER: ${{ inputs.pr_number }}
     steps:
+      - name: Validate same-repository promotion inputs
+        shell: bash
+        env:
+          EVENT_PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          CHECKOUT_REF: ${{ inputs.checkout_ref }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" != "pull_request_target" ||
+                "$HEAD_REPO" != "$GITHUB_REPOSITORY" ||
+                "$HEAD_REF" != "Q.A" || "$BASE_REF" != "main" ||
+                "$CHECKOUT_REF" != "refs/heads/Q.A" ||
+                ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ || "$PR_NUMBER" != "$EVENT_PR_NUMBER" ]]; then
+            echo "::error::Live Q.A requires the matching same-repository Q.A to main PR."
+            exit 1
+          fi
+
       - name: Checkout guarded candidate
         uses: actions/checkout@v6
         with:
           ref: ${{ inputs.checkout_ref }}
           persist-credentials: false
+
+      - name: Verify the checked out revision before running candidate code
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          candidate=$(git rev-parse HEAD)
+          if [[ "$candidate" != "$EXPECTED_SHA" ]]; then
+            echo "::error::Q.A changed after the promotion event. Validate the new head."
+            exit 1
+          fi
+          echo "Validating Q.A commit $candidate for PR #$PR_NUMBER"
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -57,7 +91,11 @@ jobs:
             echo "::error title=QA_PROJECT_SETUP_PAT missing::Add a PAT with repo and project access to GitHub Environment 'qa' as QA_PROJECT_SETUP_PAT."
             exit 1
           fi
-          if [ "$QA_REPOSITORY" = "$GITHUB_REPOSITORY" ]; then
+          if [[ ! "$QA_REPOSITORY" =~ ^[[:alnum:]_-]+/[[:alnum:]_.-]+$ ]]; then
+            echo "::error::QA_REPOSITORY must use owner/repository format."
+            exit 1
+          fi
+          if [[ "${QA_REPOSITORY,,}" == "${GITHUB_REPOSITORY,,}" ]]; then
             echo "::error title=Unsafe Q.A target::QA_REPOSITORY must not be the source repository. Use a dedicated disposable sandbox."
             exit 1
           fi
@@ -70,7 +108,7 @@ jobs:
         run: >-
           python tests/qa/live_sandbox.py
           --repo "$QA_REPOSITORY"
-          --run-id "pr-${{ inputs.pr_number }}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          --run-id "pr-${PR_NUMBER}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 
       - name: Run live PR Sync structured metadata test
         env:
@@ -79,7 +117,7 @@ jobs:
         run: >-
           python tests/qa/live_pr_sync.py
           --repo "$QA_REPOSITORY"
-          --run-id "pr-${{ inputs.pr_number }}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          --run-id "pr-${PR_NUMBER}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 
       - name: Run live implementation PR Project membership test
         env:
@@ -88,7 +126,7 @@ jobs:
         run: >-
           python tests/qa/live_implementation_project.py
           --repo "$QA_REPOSITORY"
-          --run-id "pr-${{ inputs.pr_number }}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          --run-id "pr-${PR_NUMBER}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 
       - name: Run live Promotion Sync native metadata test
         env:
@@ -97,7 +135,7 @@ jobs:
         run: >-
           python tests/qa/live_promotion_sync.py
           --repo "$QA_REPOSITORY"
-          --run-id "pr-${{ inputs.pr_number }}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          --run-id "pr-${PR_NUMBER}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 
       - name: Run live Development linked-branch test
         env:
@@ -106,4 +144,4 @@ jobs:
         run: >-
           python tests/qa/live_linked_branch.py
           --repo "$QA_REPOSITORY"
-          --run-id "pr-${{ inputs.pr_number }}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          --run-id "pr-${PR_NUMBER}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
