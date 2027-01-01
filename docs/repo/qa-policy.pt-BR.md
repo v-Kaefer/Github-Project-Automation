@@ -19,6 +19,37 @@ As restrições são aplicadas por:
 - `.github/workflows/main-source-branch.yml`;
 - `project_setup.pr_validation.validate_branch`.
 
+## Bloqueio dos eventos de promoção
+
+A [política padrão para repositórios públicos](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)
+pode interromper `pull_request_target` antes da criação de qualquer job.
+Confira as anotações da execução em Actions, **Settings → Actions → Policies**
+e **Policy insights**. A qualidade em `pull_request` pode passar enquanto a
+validação de metadados está bloqueada. Veja o [incidente da 0.2.2](../releases/0.2.2.md#gpa-01-verification).
+
+| Workflow em `.github/workflows/` | O que validar |
+| --- | --- |
+| `qa-source-branch.yml` e `main-source-branch.yml` | Apenas metadados, sem checkout. Aceitar a origem correta do próprio repositório e rejeitar forks ou branches incorretas. |
+| `auto-label.yml` | Aplicar labels a PRs com código confiável da base. Preservar o evento independente `issues`. |
+| `pr-metadata.yml` | Executar Autofill e validação na base confiável. Somente a promoção validada de `Q.A` para `main` pode chamar QA live. |
+| `pr-sync.yml` | Verificar os eventos de ciclo de vida e o caminho via `workflow_run` após validação bem-sucedida dos metadados. Ignorar PRs sem origem confiável. |
+
+1. Mantenha a promoção suspensa. Revise as versões dos workflows ativas na
+   branch padrão, as referências de checkout, os atores permitidos, as
+   permissões do token e os segredos do ambiente. Confira quem pode escrever
+   nas branches de base e em `Q.A`.
+2. Com autorização administrativa separada, configure uma [política de eventos por workflow](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution)
+   apenas para os arquivos revisados que precisam desse evento. Preserve os
+   demais gatilhos e mantenha a restrição padrão no restante do repositório.
+   Se algum fluxo não for confiável, mantenha-o bloqueado até a revisão da arquitetura.
+3. Após aprovação, gere um novo evento de PR do próprio repositório e examine
+   todas as execuções no SHA. Exija sucesso nos jobs de qualidade, labels e
+   metadados. Confira o PR Sync correspondente. Teste os casos de rejeição em
+   sandbox autorizada e confirme que os PRs de implementação pulam o QA live.
+4. Antes da publicação, confira ambos os gates de origem e as evidências do
+   SHA exato indicadas abaixo. Se houver acesso inesperado a código ou
+   credenciais, restaure a política anterior e suspenda a promoção.
+
 ## Gate Q.A 1: validação determinística
 
 `.github/workflows/qa-validation.yml` roda em PRs e pushes destinados à branch `Q.A`.

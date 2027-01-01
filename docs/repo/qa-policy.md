@@ -19,6 +19,36 @@ The source restrictions are enforced by:
 - `.github/workflows/main-source-branch.yml`;
 - `project_setup.pr_validation.validate_branch`.
 
+## Blocked promotion events
+
+GitHub's [default policy for public repositories](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)
+can stop `pull_request_target` before GitHub creates a job. Inspect the run
+annotations in Actions and the repository's **Settings → Actions → Policies**
+and **Policy insights**. A successful `pull_request` quality run can coexist
+with a blocked metadata workflow. See the [0.2.2 incident](../releases/0.2.2.md#gpa-01-verification).
+
+| Workflow under `.github/workflows/` | Required verification |
+| --- | --- |
+| `qa-source-branch.yml`, `main-source-branch.yml` | Metadata only, no checkout. Accept the correct same-repository source and reject forks or an incorrect source branch. |
+| `auto-label.yml` | Label PRs from trusted base code. Retain its separate `issues` event. |
+| `pr-metadata.yml` | Run Autofill and validation on the trusted base. Only the guarded `Q.A -> main` path can call live QA. |
+| `pr-sync.yml` | Check lifecycle events and the separate `workflow_run` path after successful metadata validation. Skip untrusted PRs. |
+
+1. Keep promotion on hold. Review the workflow versions active on the default
+   branch, their checkout refs, allowed actors, token permissions and access to
+   environment secrets. Verify who may update the base and Q.A branches.
+2. With separate administrator authorization, use a [workflow-scoped event policy](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution)
+   only for reviewed paths that require this event. Preserve their other
+   triggers. Keep the default restriction elsewhere. If a path cannot be
+   trusted, keep it blocked pending a separate redesign.
+3. After approval, use a fresh same-repository PR event and inspect all runs
+   on its SHA. Require completed jobs for quality, labeling and metadata,
+   then verify the corresponding PR Sync run. Test negative cases in an
+   authorized sandbox. Confirm live QA stays skipped on implementation PRs.
+4. Recheck both source gates and the exact SHA evidence below before release.
+   If unexpected code or credentials become reachable, restore the previous
+   policy and stop promotion.
+
 ## Q.A gate 1: deterministic validation
 
 `.github/workflows/qa-validation.yml` runs on pull requests and pushes targeting `Q.A`.
