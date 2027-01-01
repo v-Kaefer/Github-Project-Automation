@@ -67,7 +67,7 @@ class ClientPaginationTests(TestCase):
         with patch.object(self.client, "request_json", return_value=rows[:100]), self.assertRaisesRegex(RuntimeError, "Repeated"):
             self.client.paginated(API_BASE + "/repos/o/r/issues")
 
-    @patch("project_setup.github.urllib.request.urlopen")
+    @patch("project_setup.github._open_github_request")
     def test_rest_short_page_follows_only_trusted_links(self, api):
         url = API_BASE + "/repos/o/r/issues"
         api.side_effect = [Response([{"id": 1}], Link=f'<{url}?page=2>; rel="next"'), Response([{"id": 2}])]
@@ -79,7 +79,7 @@ class ClientPaginationTests(TestCase):
         self.assertEqual(api.call_count, 3)
 
     @patch("project_setup.github.time.sleep")
-    @patch("project_setup.github.urllib.request.urlopen")
+    @patch("project_setup.github._open_github_request")
     def test_read_backoff_metrics_and_partial_data(self, api, sleep):
         busy = HTTPError(API_BASE, 429, "", {"Retry-After": "3"}, io.BytesIO())
         api.side_effect = [busy, Response({"data": {"ok": True}}, **{"X-RateLimit-Remaining": "82", "X-RateLimit-Reset": "100"})]
@@ -95,7 +95,7 @@ class ClientPaginationTests(TestCase):
         sleep.assert_called_once()
 
     @patch("project_setup.github.time.sleep")
-    @patch("project_setup.github.urllib.request.urlopen")
+    @patch("project_setup.github._open_github_request")
     def test_timeout_confirms_added_pr_without_replaying_write(self, api, sleep):
         result = page("items", [{"id": "item", "content": {"__typename": "PullRequest", "id": "PR"}}])
         api.side_effect = [TimeoutError(), Response({"data": result})]

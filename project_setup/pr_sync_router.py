@@ -44,7 +44,7 @@ def apply_routed_pr_sync(
         print("PR Sync is disabled by project_setup.json.")
         return 0
     if sync_config.get("lifecycleVersion"):
-        event = live_event(client, repo, event)
+        event = live_event(client, repo, event, allow_foreign_head=True)
         ctx = context_from_event(event.payload())
     else:
         event = resolve_pull_request_event(event, client=client, repo=repo)

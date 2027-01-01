@@ -171,6 +171,27 @@ class ManifestTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Duplicate JSON key"):
             load_manifest(self.path)
 
+    def test_overflowing_json_floats_never_migrate(self):
+        for invalid in ("1e999", "-1e999", "NaN", "Infinity", "-Infinity"):
+            self.path.write_text(json.dumps(self.legacy)[:-1] + ', "custom": ' + invalid + '}', encoding="utf-8")
+            with self.subTest(invalid=invalid):
+                with self.assertRaisesRegex(ValueError, "Invalid JSON number"):
+                    load_manifest(self.path)
+                output = io.StringIO()
+                with redirect_stdout(output), self.assertRaises(SystemExit):
+                    main(["config", "migrate", "--config", str(self.path)])
+                self.assertEqual(output.getvalue(), "")
+        with self.assertRaises(ValueError):
+            migrate(dict(self.legacy, custom=float("inf")))
+
+    def test_large_finite_float_survives_migration(self):
+        self.path.write_text(json.dumps(self.legacy)[:-1] + ', "custom": 1e300}', encoding="utf-8")
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(main(["config", "migrate", "--config", str(self.path)]), 0)
+        self.path.write_text(output.getvalue(), encoding="utf-8")
+        self.assertEqual(load_manifest(self.path)["custom"], 1e300)
+
     def test_existing_ownership_cannot_be_replaced_by_migration(self):
         self.definition["destination"]["number"] = 90
         with self.assertRaisesRegex(ValueError, "replace"):

@@ -19,6 +19,7 @@ from .github import (
     get_token,
     get_token_source,
     load_env_file,
+    project_auth_available,
     require_client,
     require_project_client,
 )
@@ -224,11 +225,11 @@ def cmd_project_create(args: argparse.Namespace) -> int:
 
 def cmd_project_sync(args: argparse.Namespace) -> int:
     repository = repo_arg(args.repo)
-    if args.dry_run and not (get_project_pat() or os.getenv("PROJECT_SETUP_APP_ID") or (os.getenv("PROJECT_SETUP_AUTH") == "app" and os.getenv("PROJECT_SETUP_TOKEN"))):
+    if args.dry_run and not project_auth_available():
         definition = load_project_definition(args.file)
         target_owner = args.owner or repository.split("/", 1)[0]
         owner_type = configured_owner_type(args.owner_type)
-        print("[DRY-RUN] Offline Project v2 preview; PROJECT_SETUP_PAT is not configured.")
+        print("[DRY-RUN] Offline Project v2 preview; selected Project credentials are unavailable.")
         print(f"- owner: {target_owner}")
         print(f"- owner type: {owner_type or 'auto-detect during authenticated execution'}")
         print(f"- project number: {args.project_number}")
@@ -237,7 +238,7 @@ def cmd_project_sync(args: argparse.Namespace) -> int:
         for field in definition.get("fields", []):
             print(f"- configured field: {field['name']} ({field['type']})")
         print("Remote Project fields, items, and issues were not queried.")
-        print("Fix: configure PROJECT_SETUP_PAT to run a remote dry-run comparison.")
+        print("Fix: configure GitHub App credentials or PROJECT_SETUP_PAT in the selected auth mode for a remote dry-run comparison.")
         return 0
     sync_project(
         require_project_client(repository),

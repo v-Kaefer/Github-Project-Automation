@@ -235,6 +235,25 @@ def _render_summary(
     return "\n".join(lines)
 
 
+def _local_related_pr_numbers(body: str, sections: list[str]) -> list[int]:
+    """Only the explicit reference at the start of a row is authority.
+
+    Autofill writes '- #123 - title'; titles are arbitrary text, not references.
+    Do not interpret qualified references, URLs or a second token as a local PR.
+    """
+    parsed = sections_from_body(body)
+    numbers: dict[int, None] = {}
+    for section in sections:
+        for line in parsed.get(normalize_header(section), []):
+            if not line.strip():
+                continue
+            match = re.fullmatch(r"\s*(?:[-*+]\s+)?#([1-9][0-9]{0,14})(?:\s+[-\u2013\u2014]\s+.*)?\s*", line)
+            if not match:
+                raise ValueError("Use only local #numbers in Related PRs")
+            numbers[int(match[1])] = None
+    return list(numbers)
+
+
 def apply_promotion_sync(
     client: GitHubClient,
     repo: str,
@@ -257,20 +276,14 @@ def apply_promotion_sync(
         return 0
 
     related_config = load_related_prs_config(config_path)
-    related_numbers = pr_numbers_from_body_sections(
-        ctx.body,
-        [str(item) for item in related_config.get("bodySections", [])],
-    )
+    section_names = [str(item) for item in related_config.get("bodySections", [])]
+    related_numbers = (_local_related_pr_numbers(ctx.body, section_names) if lifecycle
+                       else pr_numbers_from_body_sections(ctx.body, section_names))
     if not related_numbers:
         print(f"Promotion Sync: PR #{ctx.number} has no Related PRs context.")
         return 1
 
     if lifecycle:
-        sections = sections_from_body(ctx.body)
-        for section in related_config["bodySections"]:
-            for line in sections.get(normalize_header(section), []):
-                if re.search(r"(?i)/pull/|[^\s(*]#\d", line):
-                    raise ValueError("Use only local #numbers in Related PRs")
         if ctx.number in related_numbers:
             raise ValueError("Self-referencing promotion")
         for number in related_numbers:

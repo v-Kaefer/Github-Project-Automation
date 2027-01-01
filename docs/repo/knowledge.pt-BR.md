@@ -57,6 +57,9 @@ IDs, documentos, cobertura, caminho de saída e estado. Use `--pr URL` para
 vincular a evidência. O rascunho contém apenas referências, os dados do diff
 e uma lista de revisão. Atribua decisões e aprendizados manualmente.
 `preview`, `created`, `empty` e `unchanged` retornam 0. Um arquivo editado
-ou criado por outro processo é preservado e retorna 1. Argumentos inválidos
-retornam 2. Exclua apenas o arquivo gerado após preservar qualquer contribuição.
+ou criado por outro processo é preservado e retorna 1. Argumentos rejeitados
+pelo parser da CLI retornam 2. URLs de PR ou revisões locais inválidas retornam
+1, com uma mensagem de erro em stderr (sem JSON de status), ao contrário dos
+rascunhos preservados que incluem o status JSON `human-edit` ou
+`concurrent-edit`. Exclua apenas o arquivo gerado após preservar qualquer contribuição.
 Mudanças restritas a `docs/drafts/` não geram outros rascunhos.

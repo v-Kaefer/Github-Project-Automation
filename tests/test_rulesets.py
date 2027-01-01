@@ -12,6 +12,7 @@ class _Client:
     def __init__(self):
         self.requests: list[tuple[str, str, object]] = []
         self.rulesets: list[dict] = []
+        self.details: dict[int, dict] = {}
 
     def paginated(self, url):
         self.requests.append(("GET", url, None))
@@ -24,7 +25,7 @@ class _Client:
         if url.endswith("/rulesets") and method == "GET":
             return self.rulesets
         if "/rulesets/" in url and method == "GET":
-            return self.rulesets[0]
+            return self.details.get(int(url.rsplit("/", 1)[1]), self.rulesets[0])
         if method == "POST":
             return {}
         if method == "PUT":
@@ -69,6 +70,65 @@ class RulesetTests(unittest.TestCase):
             client.rulesets = entries
             with self.assertRaises(ValueError):
                 plan_rulesets(client, "owner/repo", str(path))
+
+    def test_summary_omitting_target_requires_verified_branch_detail(self):
+        directory, path = self.manifest()
+        self.addCleanup(directory.cleanup)
+        client = _Client()
+        summary = self.existing()
+        del summary["target"]
+        client.rulesets = [summary]
+        client.details[7] = self.existing()
+        self.assertEqual(plan_rulesets(client, "owner/repo", str(path))[1][0][0], "update")
+        for target in (None, "tag", "push"):
+            with self.subTest(target=target):
+                detail = self.existing()
+                if target is None:
+                    del detail["target"]
+                else:
+                    detail["target"] = target
+                client.details[7] = detail
+                with self.assertRaises(ValueError):
+                    plan_rulesets(client, "owner/repo", str(path))
+
+    def test_only_unrestricted_server_merge_methods_converge_if_omitted(self):
+        directory, path = self.manifest()
+        self.addCleanup(directory.cleanup)
+        manifest = json.loads(path.read_text(encoding="utf8"))
+        rule = {"type": "pull_request", "parameters": {"required_approving_review_count": 1}}
+        manifest["rulesets"][0]["rules"] = [rule]
+        path.write_text(json.dumps(manifest), encoding="utf8")
+        client = _Client()
+        # Construct a separate API response fixture rather than copying the
+        # outgoing plan. GitHub returns all available merge methods here.
+        full = {"id": 7, "name": "GPA: main", "source_type": "Repository",
+                "source": "owner/repo", "target": "branch", "enforcement": "active",
+                "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}},
+                "bypass_actors": [{"actor_id": 42, "actor_type": "Team", "bypass_mode": "pull_request"}],
+                "rules": [{"type": "pull_request", "parameters": {
+                    "required_approving_review_count": 1,
+                    "allowed_merge_methods": ["squash", "rebase", "merge"]}}]}
+        client.rulesets = [self.existing()]
+        client.details[7] = full
+        initial, actions = plan_rulesets(client, "owner/repo", str(path))
+        self.assertEqual(actions[0][0], "unchanged")
+        apply_rulesets(client, "owner/repo", str(path), initial)
+        self.assertTrue(all(method == "GET" for method, _, _ in client.requests))
+        params = full["rules"][0]["parameters"]
+        params["allowed_merge_methods"] = ["squash"]
+        restricted, actions = plan_rulesets(client, "owner/repo", str(path))
+        self.assertEqual(actions[0][0], "update")
+        self.assertNotEqual(initial, restricted)
+        # Explicitly desired restrictions match exactly, independently of order.
+        rule["parameters"]["allowed_merge_methods"] = ["squash"]
+        path.write_text(json.dumps(manifest), encoding="utf8")
+        self.assertEqual(plan_rulesets(client, "owner/repo", str(path))[1][0][0], "unchanged")
+        params["allowed_merge_methods"] = ["merge", "squash", "rebase"]
+        self.assertEqual(plan_rulesets(client, "owner/repo", str(path))[1][0][0], "update")
+        del params["allowed_merge_methods"]
+        rule["parameters"]["allowed_merge_methods"] = ["merge", "squash", "rebase"]
+        path.write_text(json.dumps(manifest), encoding="utf8")
+        self.assertEqual(plan_rulesets(client, "owner/repo", str(path))[1][0][0], "update")
 
     def test_second_page_match_avoids_creation(self):
         from unittest.mock import patch

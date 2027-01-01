@@ -95,7 +95,7 @@ class CandidateProjection(TestCase):
 
     def cli(self, command, *args):
         output = io.StringIO()
-        with redirect_stdout(output), patch("project_setup.github.urllib.request.urlopen", side_effect=self.http), patch.dict(
+        with redirect_stdout(output), patch("project_setup.github._open_github_request", side_effect=self.http), patch.dict(
             "os.environ", {"PROJECT_SETUP_AUTH": "token", "PROJECT_SETUP_PAT": "synthetic-only"}, clear=True
         ):
             self.assertEqual(main([*command, "--repo", "example/web", "--config", str(self.config), *args]), 0)

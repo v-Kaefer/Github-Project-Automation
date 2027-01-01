@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 import hashlib
 import json
 import re
@@ -81,6 +82,16 @@ def desired_ruleset(client: GitHubClient, repo: str, definition: dict[str, Any])
 def _comparison(value: dict[str, Any]) -> dict[str, Any]:
     """Ignore collection order and API-added empty excludes, while retaining all rules and parameters."""
     result = {key: value.get(key) for key in ("name", "target", "enforcement", "conditions", "rules", "bypass_actors")}
+    # Merge-method order has no policy meaning. Retain the actual list (including
+    # invalid/unknown values) in the fingerprint; only order is normalized.
+    result["rules"] = deepcopy(result["rules"])
+    for rule in result["rules"]:
+        if not isinstance(rule, dict):
+            continue
+        params = rule.get("parameters")
+        methods = params.get("allowed_merge_methods") if isinstance(params, dict) else None
+        if rule.get("type") == "pull_request" and isinstance(methods, list) and all(isinstance(m, str) for m in methods):
+            params["allowed_merge_methods"] = sorted(methods)
     for key in ("rules", "bypass_actors"):
         result[key] = sorted(result[key], key=lambda item: json.dumps(item, sort_keys=True))
     conditions = dict(result["conditions"])
@@ -93,6 +104,27 @@ def _comparison(value: dict[str, Any]) -> dict[str, Any]:
         conditions["ref_name"] = refs
     result["conditions"] = conditions
     return result
+
+
+def _equivalent(full: dict[str, Any], desired: dict[str, Any]) -> bool:
+    observed = _comparison(full)
+    expected = _comparison(desired)
+    # The GitHub REST schema lists precisely these three merge methods but
+    # does not declare a default. In GPA, an omitted method restriction is
+    # satisfied by the actual unrestricted set, not by a restricted subset.
+    # Never discard unknown server parameters or an explicitly desired value.
+    # https://docs.github.com/en/rest/repos/rules
+    unrestricted = ["merge", "rebase", "squash"]
+    expected_pull = [rule for rule in expected["rules"] if rule.get("type") == "pull_request"]
+    observed_pull = [rule for rule in observed["rules"] if rule.get("type") == "pull_request"]
+    if len(expected_pull) == len(observed_pull) == 1:
+        requested = expected_pull[0].get("parameters")
+        live = observed_pull[0].get("parameters")
+        if (isinstance(requested, dict) and "allowed_merge_methods" not in requested
+                and isinstance(live, dict) and live.get("allowed_merge_methods") == unrestricted):
+            del live["allowed_merge_methods"]
+            observed["rules"] = sorted(observed["rules"], key=lambda rule: json.dumps(rule, sort_keys=True))
+    return observed == expected
 
 
 def plan_rulesets(client: GitHubClient, repo: str, path: str) -> tuple[str, list[tuple[str, dict[str, Any], int | None]]]:
@@ -109,7 +141,7 @@ def plan_rulesets(client: GitHubClient, repo: str, path: str) -> tuple[str, list
         name = entry["name"]
         if name not in wanted:
             continue
-        if name in by_name or entry.get("source_type") != "Repository" or entry.get("target") != "branch":
+        if name in by_name or entry.get("source_type") != "Repository" or ("target" in entry and entry["target"] != "branch"):
             raise ValueError(f"Ambiguous or non-repository branch ruleset: {name}")
         by_name[name] = entry
     actions: list[tuple[str, dict[str, Any], int | None]] = []
@@ -133,7 +165,7 @@ def plan_rulesets(client: GitHubClient, repo: str, path: str) -> tuple[str, list
         ):
             raise ValueError(f"Incomplete or mismatched ruleset details for {item['name']}")
         observed[item["name"]] = _comparison(full)
-        actions.append(("unchanged" if _comparison(full) == _comparison(item) else "update", item, int(existing["id"])))
+        actions.append(("unchanged" if _equivalent(full, item) else "update", item, int(existing["id"])))
     fingerprint = {
         "repo": repo,
         "observed": observed,

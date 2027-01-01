@@ -97,7 +97,10 @@ Configure the Environment with:
 | --- | --- | --- |
 | Environment variable | `QA_REPOSITORY` | Dedicated disposable repository in `owner/repository` format |
 | Environment variable | `QA_APPROVED_SHA` | Full head SHA approved by a maintainer before access to the sandbox |
-| Environment secret | `QA_PROJECT_SETUP_PAT` | PAT with the repository and Project v2 permissions required by the current implementation |
+| Environment variable | `QA_AGGREGATE_AUTHORIZED` | Exact value `true`, only after authorizing the dedicated fixtures |
+| Environment variables | `QA_AGGREGATE_REPOSITORY_A`, `QA_AGGREGATE_REPOSITORY_B` | Two distinct disposable repositories of the same owner, neither the GPA repo |
+| Environment variables | `QA_AGGREGATE_ISSUE_A`, `QA_AGGREGATE_ISSUE_B` | Explicit positive issue numbers for open synthetic issues marked `gpa:qa-fixture` |
+| Environment secret | `QA_PROJECT_SETUP_PAT` | Dedicated sandbox token: read both fixture repos; write QA Projects; write Issues/labels/milestones, Contents/branches/commits and Pull requests (including sandbox merge) in `QA_REPOSITORY` |
 
 The workflow maps `QA_PROJECT_SETUP_PAT` to `PROJECT_SETUP_PAT` only inside the live test job. Secret values are never printed.
 
@@ -107,13 +110,22 @@ For stronger isolation, use a dedicated Q.A/bot GitHub account that owns or only
 
 ### Live resources tested
 
-The five steps cover label, milestone and Project provisioning, structured
-PR metadata, implementation PR membership, promotion metadata and lifecycle,
-and native Development linkage. They create disposable branches, commits,
-issues and PRs, including a promotion merge inside the sandbox. Closed issues
-and PRs remain in its history. Temporary branches, labels, milestones and
-Projects are cleaned up. Check both `qa-live-gate` and the caller's separate
-deployment cleanup job. After cancellation, inspect the sandbox for leftovers.
+The first five steps cover label, milestone and Project provisioning,
+structured PR metadata, implementation PR membership, promotion metadata and
+lifecycle, and native Development linkage. They create disposable branches,
+commits, issues and PRs, including a promotion merge inside the sandbox.
+Closed issues and PRs remain in its history. Temporary branches, labels,
+milestones and Projects are cleaned up. The original resource sandbox also
+removes old QA-prefixed resources, including owner Projects titled
+'QA validation ...'; reserve these prefixes in a dedicated QA owner.
+
+The mandatory sixth step validates one-way aggregate projection from two
+dedicated repositories through dry-run, first apply, no-op, manual field
+preservation, targeted update, archival conflict and cleanup. Only the
+Projects created by that aggregate step are removed by it; fixture issues
+are not changed. See the [candidate handoff](../releases/0.3.0rc1.md#condições-externas-de-qa-ainda-pendentes).
+Check both `qa-live-gate` and the caller's separate deployment cleanup job.
+After cancellation, inspect the sandbox for leftovers.
 
 ## Manual issue-generation test
 

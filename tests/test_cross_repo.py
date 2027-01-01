@@ -90,6 +90,24 @@ Resolves **#3**
             with self.assertRaises(ValueError):
                 canonical_repo(bad)
 
+    def test_multiline_code_span_never_plans_cross_repo_metadata(self):
+        factory = Mock()
+        hidden = (
+            "Example: ``sample ` Closes team/tasks#3\nmore hidden text ``",
+            "Example: ``sample\nCloses team/tasks#3\n``",
+            "Example: `sample `` Closes team/tasks#3 `",
+        )
+        self.assertEqual(references("Example ```unmatched\n```\nCloses team/tasks#3\n```", TARGET), [])
+        for body in hidden:
+            with self.subTest(body=body):
+                self.assertEqual(references(body, TARGET), [])
+                self.api.pr["body"] = body
+                self.assertEqual(self.sync(source_client=factory)["status"], "skipped")
+                factory.assert_not_called()
+                self.assertEqual(self.api.writes, [])
+                self.assertEqual(references(body + "\nCloses team/tasks#3", TARGET),
+                                 [(SOURCE, 3)])
+
     def test_opt_in_and_route_integrity(self):
         api = Mock()
         self.assertEqual(plan_cross_repo(api, {}, TARGET, 3)["status"], "skipped")

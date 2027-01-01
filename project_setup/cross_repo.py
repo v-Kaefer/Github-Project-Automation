@@ -27,15 +27,50 @@ def canonical_repo(value: str) -> str:
 
 
 def _visible_lines(body: str):
+    """Mask ignored Markdown conservatively, preserving line boundaries.
+
+    Inline code spans may cross line breaks. A delimiter closes a span only
+    when its complete backtick run matches the opener's length; shorter and
+    longer interior runs remain hidden. An unclosed span is never evidence.
+    """
     fence = ""
-    for line in re.sub(r"<!--.*?(?:-->|\Z)", " ", body, flags=re.S).splitlines():
+    span = 0
+    # Do not concatenate lines on either side of hidden HTML comments.
+    body = re.sub(r"<!--.*?(?:-->|\Z)", lambda m: " " + "\n" * m[0].count("\n"), body, flags=re.S)
+    for line in body.splitlines():
         if fence:
             if line.strip().startswith(fence) and not line.strip().strip(fence[0]):
                 fence = ""
-        elif match := _FENCE.match(line):
+            yield ""
+            continue
+        # Block fences can interrupt a paragraph; treat them as hidden even
+        # after an unmatched inline opener rather than exposing fenced text.
+        if match := _FENCE.match(line):
             fence = match[1]
-        elif not line.lstrip().startswith(">") and not line.startswith(("    ", "\t")):
-            yield re.sub(r"`+[^`]*(?:`+|$)", " ", line)
+            span = 0
+            yield ""
+            continue
+        if line.lstrip().startswith(">") or line.startswith(("    ", "\t")):
+            yield ""
+            continue
+        visible = []
+        position = 0
+        for run in re.finditer(r"`+", line):
+            if not span:
+                visible.append(line[position:run.start()])
+                visible.append(" ")
+                span = len(run[0])
+            elif len(run[0]) == span:
+                span = 0
+                visible.append(" ")
+            position = run.end()
+        if not span:
+            visible.append(line[position:])
+        yield "".join(visible)
+
+
+def visible_text(body: str) -> str:
+    return "\n".join(_visible_lines(body or ""))
 
 
 def references(body: str, repo: str) -> list[tuple[str, int]]:

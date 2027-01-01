@@ -12,6 +12,9 @@ APP = {"PROJECT_SETUP_AUTH": "app", "PROJECT_SETUP_APP_ID": "7", "PROJECT_SETUP_
 
 class AggregateAuthenticationTests(unittest.TestCase):
     def setUp(self):
+        loader = patch("project_setup.github.load_env_file", return_value=None)
+        loader.start()
+        self.addCleanup(loader.stop)
         self.config = migrate(load_manifest(ROOT / "project_setup.json"),
                               read_object(ROOT / "config/project/aggregate.example.json"))
         self.repo = "example/web"

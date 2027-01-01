@@ -106,3 +106,48 @@ class WorkerTests(TestCase):
                 service_board("team/web", self.config, policy)
             client.source = "github-app"
             self.assertIs(service_board("team/web", self.config, policy).client, client)
+
+    def test_partial_automatic_write_failure_is_not_report_only(self):
+        self.send()
+        policy = AutoPolicy(fingerprint(self.config), 4)
+        self.store.fail = True
+        report = self.step(1, policy)
+        self.assertEqual(report["status"], "failed")
+        self.assertFalse(report["dry_run"])
+        self.assertEqual(report["api"]["writes"], 1)
+        self.assertIn("N1", self.store.tables["TARGET"])
+
+    def test_report_only_and_policy_blocks_remain_dry_run(self):
+        self.send()
+        self.assertTrue(self.step(1)["dry_run"])
+        report = self.step(2, AutoPolicy(fingerprint(self.config), 1))
+        self.assertEqual(report["status"], "blocked")
+        self.assertTrue(report["dry_run"])
+        self.assertEqual(self.store.metrics["writes"], 0)
+
+    def test_authentication_failure_before_apply_is_report_only(self):
+        self.send()
+        policy = AutoPolicy(fingerprint(self.config), 4)
+
+        def unavailable():
+            raise RuntimeError("Authentication failed")
+
+        report = run_once(self.db, self.config, unavailable, now=1, policy=policy)
+        self.assertEqual(report["status"], "failed")
+        self.assertTrue(report["dry_run"])
+
+    def test_blocked_job_cannot_starve_healthy_eligible_job_with_long_poll(self):
+        self.send()
+        self.store.tables["TARGET"]["N2"] = {
+            "id": "N2dst", "repo": "team/web", "archived": False, "values": {"out": "old"}}
+        next_event = deepcopy(self.event)
+        next_event["issue"]["node_id"] = "N2"
+        self.send(delivery="13aa", event=next_event)
+        policy = AutoPolicy(fingerprint(self.config), 1)
+        self.assertEqual(self.step(1, policy)["status"], "blocked")
+        # Both jobs are eligible now, even the previously blocked oldest job.
+        report = self.step(60, policy)
+        self.assertEqual(report["status"], "applied")
+        self.assertEqual(report["writes"], 1)
+        self.assertEqual(self.store.tables["TARGET"]["N2"]["values"]["out"], "raw credential")
+        self.assertNotIn("N1", self.store.tables["TARGET"])

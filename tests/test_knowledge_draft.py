@@ -2,10 +2,11 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
-from project_setup.knowledge import init_knowledge
+from project_setup.knowledge import diff_paths, init_knowledge, select_context
 from project_setup.knowledge_draft import draft
 
 
@@ -52,3 +53,40 @@ class DraftTests(unittest.TestCase):
         for args in ({"base": "--help"}, {"base": "HEAD", "pr": "file:///secret"}):
             with self.assertRaises(ValueError):
                 draft(self.root, **args)
+
+    def test_directory_replaced_by_file_keeps_deleted_context(self):
+        (self.root / "src/new.py").unlink()
+        (self.root / "src").rmdir()
+        (self.root / "src").write_text("replacement", encoding="utf8")
+        self.commit()
+
+        paths = diff_paths(self.root, "HEAD^")
+        self.assertEqual(set(paths), {"src", "src/new.py"})
+        context = select_context(self.root, paths)
+        self.assertEqual(context["matches"], {"src": ["FEAT-01"], "src/new.py": ["FEAT-01"]})
+        preview = draft(self.root, base="HEAD^")
+        self.assertEqual(preview["matches"], context["matches"])
+        self.assertEqual(preview["status"], "preview")
+        self.assertEqual(draft(self.root, base="HEAD^", apply=True)["status"], "created")
+
+    def test_cli_invalid_input_distinguished_from_preserved_draft(self):
+        def cli(*args):
+            return subprocess.run(
+                [sys.executable, "-B", "-m", "project_setup", "knowledge", "draft",
+                 "--root", str(self.root), *args], capture_output=True, text=True,
+                cwd=Path(__file__).resolve().parents[1],
+                env=dict(os.environ, PROJECT_SETUP_ENV_FILE=str(self.root / "absent.env")),
+            )
+
+        for flags in (("--diff", "HEAD", "--pr", "file:///secret"),
+                      ("--diff", "missing-revision")):
+            result = cli(*flags)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("Configuration error:", result.stderr)
+        self.assertEqual(cli().returncode, 2)
+        preview = draft(self.root, base="HEAD^", apply=True)
+        (self.root / preview["draft"]).write_text("human edit", encoding="utf8")
+        edited = cli("--diff", "HEAD^", "--apply")
+        self.assertEqual(edited.returncode, 1)
+        self.assertEqual(json.loads(edited.stdout)["status"], "human-edit")

@@ -106,6 +106,24 @@ class LifecycleTests(unittest.TestCase):
             self.client.paginated.return_value = [pull(state="merged"), pull(8, body="Closes " + link)]
             self.assertEqual(task_phase(self.client, REPO, 1), "review")
 
+    def test_task_phase_ignores_hidden_competing_references(self):
+        hidden = (
+            "<!-- Closes #1 -->",
+            "> Closes #1",
+            "```md\nCloses #1\n```",
+            "    Closes #1",
+            "Sample ``x ` Closes #1\nmore hidden ``",
+        )
+        for body in hidden:
+            with self.subTest(body=body):
+                self.client.paginated.return_value = [pull(state="merged"), pull(8, body=body)]
+                self.assertEqual(task_phase(self.client, REPO, 1), "merged")
+                self.assertIsNone(local_task(body, REPO))
+        self.client.paginated.return_value = [pull(state="merged"),
+                                               pull(8, body="Closes #1,\n#2")]
+        with self.assertRaisesRegex(ValueError, "Ambiguous task reference"):
+            task_phase(self.client, REPO, 1)
+
     def test_reject_foreign_ambiguous_and_incomplete_reads(self):
         for body in ("Closes org/repo#1", "Fixes #1, #2", "Closes #1\nFixes #2"):
             with self.assertRaises(ValueError):

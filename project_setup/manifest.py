@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import json
+import math
 from pathlib import Path
 import re
 from typing import Any
@@ -34,8 +35,16 @@ def _invalid_number(value: str) -> None:
     raise ValueError(f"Invalid JSON number: {value}")
 
 
+def _finite_float(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        _invalid_number(value)
+    return number
+
+
 def read_object(path: str | Path) -> dict:
-    data = json.loads(Path(path).read_text(encoding="utf-8-sig"), object_pairs_hook=_unique, parse_constant=_invalid_number)
+    data = json.loads(Path(path).read_text(encoding="utf-8-sig"), object_pairs_hook=_unique,
+                      parse_constant=_invalid_number, parse_float=_finite_float)
     if not isinstance(data, dict):
         raise ValueError(f"{path} must contain a JSON object")
     return data
@@ -210,6 +219,8 @@ def migrate(config: dict, aggregate: dict | None = None) -> dict:
             raise ValueError("Refusing to replace existing aggregate ownership")
         result.update(profile="aggregate", aggregate=deepcopy(aggregate))
     validate_manifest(result)
+    # Programmatic callers must also produce reloadable JSON.
+    json.dumps(result, allow_nan=False)
     return result
 
 

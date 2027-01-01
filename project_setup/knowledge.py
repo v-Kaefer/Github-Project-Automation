@@ -42,7 +42,8 @@ def normalize_path(path: str, *, glob: bool = False) -> str:
 def _reject_link(path: Path) -> None:
     try:
         info = path.lstat()
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
+        # Deleted descendants may lie beneath a directory replaced by a file.
         return
     if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
         raise ValueError(f"Link or reparse point forbidden: {path}")

@@ -100,7 +100,10 @@ Configure no Environment:
 | --- | --- | --- |
 | Environment variable | `QA_REPOSITORY` | Repositório descartável dedicado em formato `owner/repository` |
 | Environment variable | `QA_APPROVED_SHA` | SHA completo da revisão aprovada por um mantenedor antes de acessar o sandbox |
-| Environment secret | `QA_PROJECT_SETUP_PAT` | PAT com as permissões de repositório e Project v2 necessárias pela implementação atual |
+| Environment variable | `QA_AGGREGATE_AUTHORIZED` | Valor exato `true`, após autorização das fixtures dedicadas |
+| Environment variables | `QA_AGGREGATE_REPOSITORY_A`, `QA_AGGREGATE_REPOSITORY_B` | Dois repositórios descartáveis distintos, do mesmo owner, nenhum sendo o GPA |
+| Environment variables | `QA_AGGREGATE_ISSUE_A`, `QA_AGGREGATE_ISSUE_B` | Números de issues sintéticas abertas e marcadas com `gpa:qa-fixture` |
+| Environment secret | `QA_PROJECT_SETUP_PAT` | Token dedicado ao sandbox: leitura dos repositórios de fixture; escrita em Projects de QA e escrita de Issues/labels/milestones, Contents/branches/commits e Pull requests (incluindo merge no sandbox) no `QA_REPOSITORY` |
 
 O workflow mapeia `QA_PROJECT_SETUP_PAT` para `PROJECT_SETUP_PAT` somente dentro do job live. O valor do secret nunca é impresso.
 
@@ -110,13 +113,22 @@ Para isolamento mais forte, use uma conta GitHub dedicada de Q.A/bot que seja do
 
 ### Recursos live testados
 
-As cinco etapas cobrem criação e sincronização de labels, milestones e Projects,
-metadados de PR, inclusão do PR de implementação no Project, promoção e vínculo
-nativo de Development. Elas criam branches, commits, issues e PRs descartáveis,
-inclusive um merge de promoção dentro do sandbox. Issues e PRs fechados ficam
-no histórico. Os testes removem branches, labels, milestones e Projects
-temporários. Confira o `qa-live-gate` e o job separado de limpeza de deployments.
-Após um cancelamento, verifique se sobraram recursos no sandbox.
+As cinco etapas iniciais cobrem criação e sincronização de labels, milestones
+e Projects, metadados de PR, inclusão do PR de implementação no Project,
+promoção e vínculo nativo de Development. Elas criam branches, commits,
+issues e PRs descartáveis, inclusive um merge de promoção dentro do sandbox.
+Issues e PRs fechados ficam no histórico. Os testes removem branches, labels,
+milestones e Projects temporários. O sandbox original também remove recursos
+antigos por prefixo, inclusive Projects do owner com título 'QA validation ...';
+reserve esses prefixos em um owner dedicado à QA.
+
+A sexta etapa obrigatória valida a projeção aggregate de dois repositórios
+dedicados: dry-run, aplicação inicial, no-op, preservação de campo manual,
+atualização direcionada, conflito de arquivamento e limpeza. Essa etapa
+remove apenas os Projects que ela cria e não altera as issues de fixture.
+Confira o [handoff da candidata](../releases/0.3.0rc1.md#condições-externas-de-qa-ainda-pendentes).
+Confira o `qa-live-gate` e o job separado de limpeza de deployments. Após
+cancelamento, verifique se sobraram recursos no sandbox.
 
 ## Teste manual de geração de issues
 

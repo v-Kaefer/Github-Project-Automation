@@ -169,8 +169,9 @@ def process(db, config, store, *, live=False, confirm=None, automated=False, pol
     now = int(time.time() if now is None else now)
     with _transaction(db) as conn:
         job = conn.execute("""SELECT id,repo,content,attempts,notifications FROM jobs
-                              WHERE target=? AND (?=0 OR ready_at<=?) ORDER BY id LIMIT 1""",
-                           (target, int(automated), now)).fetchone()
+                              WHERE target=? AND (?=0 OR ready_at<=?)
+                              ORDER BY CASE WHEN ? THEN ready_at ELSE 0 END, id LIMIT 1""",
+                           (target, int(automated), now, int(automated))).fetchone()
         if not job:
             pending = conn.execute("SELECT count(*) FROM jobs WHERE target=?", (target,)).fetchone()[0]
             return {"status": "idle", "pending": pending}
@@ -188,9 +189,10 @@ def process(db, config, store, *, live=False, confirm=None, automated=False, pol
                 conn.execute("UPDATE jobs SET attempts=attempts+1, ready_at=? WHERE id=?",
                              (now + min(3600, retry_base * 2 ** min(attempts, 6)), key))
                 return {"status": "failed", "reason": "Authentication or client unavailable", "job": key,
-                        "attempts": attempts + 1, "dry_run": policy is None}
+                        "attempts": attempts + 1, "dry_run": True}
         before = dict(store.metrics)
         start = time.monotonic()
+        application_started = live
         try:
             if kind == "revoked":
                 raise ValueError("Revoked authority")
@@ -199,6 +201,8 @@ def process(db, config, store, *, live=False, confirm=None, automated=False, pol
             status = "conflict" if result["conflicts"] else ("applied" if live else "planned")
             if automated and policy is not None and status == "planned":
                 if policy.permits(result):
+                    # Mark before confirmation: a later failure may follow a remote mutation.
+                    application_started = True
                     result = reconcile(config, scoped, content=content or None, confirm=result["plan_id"])
                     status = "applied"
                 else:
@@ -223,7 +227,7 @@ def process(db, config, store, *, live=False, confirm=None, automated=False, pol
                          (now + delay, target, repo, content))
         pending = conn.execute("SELECT count(*) FROM jobs WHERE target=?", (target,)).fetchone()[0]
         return {**report, "kind": kind, "job": key, "attempts": attempts, "notifications": notifications,
-                "pending": pending, "dry_run": not (live or (automated and report["status"] == "applied"))}
+                "pending": pending, "dry_run": not application_started}
 
 
 def _command(args):

@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from project_setup.github import GitHubClient
-from project_setup.pr_project_sync import sync_pull_request_project_status
+from project_setup.pr_project_sync import list_project_content_items, sync_pull_request_project_status
 from project_setup.pr_sync import PullRequestContext, sync_project_status
 from project_setup.project_lookup import list_owner_projects, resolve_project_number
 from project_setup.promotion_sync import sync_promotion_project_status
@@ -26,6 +26,30 @@ class PullRequestProjectSyncTests(unittest.TestCase):
             draft=False,
             merged=False,
         )
+
+    def test_membership_keeps_readable_pr_and_skips_confirmed_redacted_item(self):
+        client = Mock(spec=GitHubClient)
+        rows = [
+            {"id": "redacted", "type": "REDACTED", "content": None},
+            {"id": "pr-item", "type": "PULL_REQUEST",
+             "content": {"__typename": "PullRequest", "id": "PR_node"}},
+        ]
+        client.graphql.return_value = {"node": {"items": {"nodes": rows,
+                                        "pageInfo": {"hasNextPage": False}}}}
+        self.assertEqual(list_project_content_items(client, "project-id"), {"PR_node": "pr-item"})
+        self.assertIn("type", client.graphql.call_args.args[0])
+        for invalid in (
+            {"id": "missing", "type": "PULL_REQUEST", "content": None},
+            {"id": "missing", "content": None},
+            {"id": "conflicting", "type": "REDACTED",
+             "content": {"__typename": "PullRequest", "id": "OTHER"}},
+            {"id": "duplicate", "type": "PULL_REQUEST",
+             "content": {"__typename": "PullRequest", "id": "PR_node"}},
+        ):
+            with self.subTest(invalid=invalid):
+                client.graphql.return_value["node"]["items"]["nodes"] = rows + [invalid]
+                with self.assertRaisesRegex(RuntimeError, "Incomplete or ambiguous"):
+                    list_project_content_items(client, "project-id")
 
     def test_pr_itself_is_added_to_project_and_statused(self):
         client = Mock(spec=GitHubClient)

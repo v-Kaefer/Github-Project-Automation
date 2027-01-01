@@ -215,6 +215,30 @@ def _validate_github_api_url(url: str) -> None:
         raise ValueError(f"Unsupported GitHub API URL: {url}")
 
 
+class _GitHubRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow only the validated GitHub API origin; never send a bearer elsewhere."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            _validate_github_api_url(req.full_url)
+            _validate_github_api_url(newurl)
+        except ValueError:
+            raise ValueError("GitHub API redirect to unsupported origin") from None
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None:
+            authorization = req.get_header("Authorization")
+            if authorization:
+                # urllib normally strips unredirected headers, even on same-origin redirects.
+                redirected.add_unredirected_header("Authorization", authorization)
+        return redirected
+
+
+def _open_github_request(request: urllib.request.Request, *, timeout: int):
+    # Use a request-local opener, not urllib's process-global default. Every redirect
+    # (including a chain of renames) goes through the same origin validation.
+    return urllib.request.build_opener(_GitHubRedirectHandler()).open(request, timeout=timeout)
+
+
 T = TypeVar("T")
 
 
@@ -336,7 +360,7 @@ class GitHubClient:
             if attempt > 1:
                 self.metrics["retries"] += 1
             try:
-                with urllib.request.urlopen(  # noqa: S310 - URL is restricted to https://api.github.com above.
+                with _open_github_request(
                     request,
                     timeout=HTTP_TIMEOUT_SECONDS,
                 ) as response:
@@ -550,6 +574,26 @@ def _aggregate_app_client(repo: str | None, config: dict) -> GitHubClient:
         raise ValueError("Unable to mint scoped aggregate installation credential; check App and installation identities.") from None
     _verify_installation_scope(token, repositories)
     return GitHubClient(token, source="github-app")
+
+
+def project_auth_available() -> bool:
+    """Check local credentials for the selected Projects auth mode, without minting or API calls."""
+    load_env_file()
+    mode = os.environ.get("PROJECT_SETUP_AUTH", "auto").strip().lower() or "auto"
+    if mode not in {"auto", "app", "token"}:
+        raise ValueError("PROJECT_SETUP_AUTH must be auto, app, or token")
+    workflow_token = os.environ.get("PROJECT_SETUP_TOKEN", "").strip()
+    if workflow_token:
+        # get_token_source prioritizes the workflow token; only explicit app mode
+        # treats it as a Project-capable App credential.
+        return mode == "app" or bool(get_project_pat())
+    if mode in {"app", "auto"}:
+        try:
+            if app_is_configured():
+                return True
+        except (OSError, UnicodeError):
+            return False
+    return mode != "app" and bool(get_project_pat())
 
 
 def require_project_client(repo: str | None = None, *, aggregate_config: dict | None = None) -> GitHubClient:

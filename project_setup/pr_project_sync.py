@@ -16,6 +16,7 @@ def list_project_content_items(client: GitHubClient, project_id: str) -> dict[st
             pageInfo { hasNextPage endCursor }
             nodes {
               id
+              type
               content {
                 __typename
                 ... on Issue { id }
@@ -30,6 +31,10 @@ def list_project_content_items(client: GitHubClient, project_id: str) -> dict[st
     result: dict[str, str] = {}
     for item in graphql_nodes(client, query, {"project": project_id}, ("node", "items")):
         content = item.get("content") or {}
+        if item.get("type") == "REDACTED":
+            if item.get("content") is not None:
+                raise RuntimeError("Incomplete or ambiguous Project membership")
+            continue
         if content.get("__typename") == "DraftIssue":
             continue
         if not content.get("id") or content["id"] in result:

@@ -8,6 +8,7 @@ from project_setup.github import GitHubClient
 from project_setup.pr_sync import PullRequestContext
 from project_setup.promotion_sync import (
     PromotionMetadata,
+    _local_related_pr_numbers,
     aggregate_promotion_metadata,
     sync_promotion_native_metadata,
     sync_promotion_project_status,
@@ -218,6 +219,50 @@ class PromotionNativeSyncTests(unittest.TestCase):
         add_item.assert_called_once_with(client, "PROJECT", "PR_node_65")
         update_status.assert_called_once_with(client, "PROJECT", "ITEM", "FIELD_STATUS", "OPT_REVIEW")
         self.assertIn("promotion PR #65 synced", note)
+
+
+class ScopedPromotionReferenceTests(unittest.TestCase):
+    def test_autofilled_title_is_not_parsed_as_pr_reference(self):
+        from project_setup.related_prs import rewrite_promotion_body
+        body, _ = rewrite_promotion_body("## Related PRs\n- #63", [
+            {"number": 63, "title": "Fix /pull/ route and #123 example"},
+            {"number": 67, "title": "Fix links to /pull/99 and foreign/repo#123"},
+        ])
+        self.assertEqual(_local_related_pr_numbers(body, ["Related PRs"]), [63, 67])
+
+    def test_reject_nonlocal_reference_tokens(self):
+        for reference in (
+            "foreign/repo#63", "https://github.com/foreign/repo/pull/63",
+            "[#63](https://github.com/foreign/repo/pull/63)",
+            "#63, foreign/repo#67", "#63 foreign/repo#67",
+        ):
+            with self.subTest(reference=reference):
+                with self.assertRaisesRegex(ValueError, "only local"):
+                    _local_related_pr_numbers("## Related PRs\n- " + reference, ["Related PRs"])
+
+    def test_opt_in_router_skips_verified_foreign_head_and_rejects_missing_identity(self):
+        from project_setup.pr_sync_router import apply_routed_pr_sync
+        client = Mock(spec=GitHubClient)
+        event = {"pull_request": {"number": 65}}
+        live = {
+            "number": 65, "body": "Closes #1", "state": "open", "draft": False,
+            "base": {"ref": "main", "repo": {"full_name": "owner/repo"}},
+            "head": {"ref": "work", "repo": {"full_name": "fork/repo"}},
+            "user": {"login": "alice"},
+        }
+        client.request_json.return_value = live
+        with patch("project_setup.pr_sync_router.load_sync_config", return_value={"lifecycleVersion": 1}), \
+             patch("project_setup.pr_sync_router.apply_pr_sync") as implementation, \
+             patch("project_setup.pr_sync_router.apply_promotion_sync") as promotion:
+            self.assertEqual(apply_routed_pr_sync(client, "owner/repo", event), 0)
+            implementation.assert_not_called()
+            promotion.assert_not_called()
+            client.request_json.assert_called_once_with("GET", "https://api.github.com/repos/owner/repo/pulls/65")
+            del live["head"]["repo"]
+            with self.assertRaises(ValueError):
+                apply_routed_pr_sync(client, "owner/repo", event)
+            implementation.assert_not_called()
+            promotion.assert_not_called()
 
 
 class PromotionWorkflowContractTests(unittest.TestCase):

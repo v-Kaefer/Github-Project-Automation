@@ -96,6 +96,26 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(self.client.writes, [{"state": "closed", "state_reason": "completed"}])
         self.assertEqual(self.run_guard()["action"], "skip")
 
+    def test_hidden_multiline_reference_never_closes_issue(self):
+        self.pull.update(state="closed", merged=True)
+        hidden = (
+            "<!-- Closes #7 -->",
+            "> Closes #7",
+            "```md\nCloses #7\n```",
+            "Example ``x ` Closes #7\nmore hidden ``",
+        )
+        for body in hidden:
+            with self.subTest(body=body):
+                self.pull["body"] = body
+                self.assertEqual(self.run_guard()["action"], "skip")
+                self.pull["body"] = "Closes #7"
+                self.client.other = [dict(self.pull, number=10, body=body, state="open", merged=False)]
+                self.assertEqual(self.run_guard()["action"], "close")
+        self.client.other = [dict(self.pull, number=10, body="Closes #7,\n#8", state="open", merged=False)]
+        with self.assertRaisesRegex(ValueError, "Ambiguous task reference"):
+            self.run_guard()
+        self.assertFalse(self.client.writes)
+
     def test_non_code_and_manual_override(self):
         self.issue.update(labels=[{"name": "gpa:non-code"}])
         self.assertEqual(self.run_guard("non-code")["action"], "skip")
