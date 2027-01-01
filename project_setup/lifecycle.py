@@ -4,13 +4,21 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
+from .cross_repo import references
 from .github import API_BASE, GitHubClient
 
 LOCAL = re.compile(r"\b(?:closes|fixes|resolves)\s*:?\s*#([1-9][0-9]*)\b", re.I)
 CLOSING = re.compile(r"\b(?:closes|fixes|resolves)\s*:?\s*(?=[^\s]*#\d|https?://)", re.I)
 
 
-def local_task(body: str) -> int | None:
+def local_task(body: str, repo: str | None = None) -> int | None:
+    if repo:
+        refs = references(body, repo)
+        if not refs and not CLOSING.search(body):
+            return None
+        if len(refs) != 1 or refs[0][0] != repo.lower():
+            raise ValueError("Unverified or conflicting task reference")
+        return refs[0][1]
     matches = list(LOCAL.finditer(body))
     numbers = {int(m[1]) for m in matches}
     if len(numbers) > 1 or len(matches) != len(CLOSING.findall(body)):
@@ -74,7 +82,10 @@ def task_phase(client: GitHubClient, repo: str, task_number: int, *, current=Non
         if "body" not in pr:
             raise ValueError("Missing PR body")
         body = pr["body"] or ""
-        if not any(int(match[1]) == task_number for match in LOCAL.finditer(body)):
+        refs = references(body, repo)
+        if (repo.lower(), task_number) not in refs:
+            if not refs and re.search(rf"(?:#|/issues/){task_number}\b", body) and CLOSING.search(body):
+                raise ValueError("Ambiguous task reference")
             continue
         if type(pr.get("number")) is not int or pr["number"] in seen:
             raise ValueError("Missing or duplicate linked PR number")
@@ -89,7 +100,7 @@ def task_phase(client: GitHubClient, repo: str, task_number: int, *, current=Non
         if any(pr["head"]["ref"] == path["head"] and pr["base"]["ref"] == path["base"]
                for path in promotion_paths):
             continue
-        if local_task(body) == task_number:
+        if local_task(body, repo) == task_number:
             phases.add(phase(pr))
     return next((key for key in ("review", "draft", "merged", "closed") if key in phases), None)
 

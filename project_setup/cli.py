@@ -9,6 +9,7 @@ import sys
 
 from .aggregate import register_aggregate
 from .auto_label import apply_auto_labels
+from .cross_repo import register_cross_repo
 from .discovery import SUPPORTED_PROJECT_TYPES, run_discovery
 from .github import (
     GitHubClient,
@@ -354,6 +355,7 @@ def build_parser() -> argparse.ArgumentParser:
     subcommands = parser.add_subparsers(dest="command", required=True)
 
     register_aggregate(subcommands)
+    register_cross_repo(subcommands)
     config = subcommands.add_parser("config", help="Validate or migrate a manifest offline")
     commands = config.add_subparsers(dest="config_command", required=True)
     for name, help_text in (

@@ -544,7 +544,7 @@ def apply_pr_sync(
         print(f"Skipping PR Sync for promotion PR {ctx.head_ref} -> {ctx.base_ref}.")
         return 0
 
-    task_number = local_task(ctx.body) if lifecycle else linked_task_number(ctx.body)
+    task_number = local_task(ctx.body, repo) if lifecycle else linked_task_number(ctx.body)
     if task_number is None:
         message = "No linked implementation task was found in the pull request body."
         upsert_sync_comment(client, repo, ctx.number, render_failure_comment(message), dry_run=dry_run)

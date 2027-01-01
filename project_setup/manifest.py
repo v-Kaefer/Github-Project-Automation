@@ -175,6 +175,16 @@ def validate_manifest(config: dict, *, partial: bool = False) -> None:
             path = governance["rulesetsFile"]
             if not isinstance(path, str) or not path.strip():
                 raise ValueError("governance.rulesetsFile must be a non-empty path")
+    automation = config.get("prAutomation", {})
+    if isinstance(automation, dict) and "crossRepo" in automation:
+        from .cross_repo import validate_cross_repo
+        if not versioned:
+            raise ValueError("crossRepo requires schemaVersion 1")
+        validate_cross_repo(automation["crossRepo"])
+    if versioned and "lifecycleVersion" in automation.get("sync", {}):
+        lifecycle = automation["sync"]["lifecycleVersion"]
+        if type(lifecycle) is not int or lifecycle != 1:
+            raise ValueError("lifecycleVersion requires integer 1 and schemaVersion 1")
     missing = [key for key in FILES if key not in config]
     if missing:
         raise ValueError(f"project setup config is missing: {', '.join(missing)}")

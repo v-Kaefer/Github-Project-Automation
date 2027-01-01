@@ -100,6 +100,12 @@ class LifecycleTests(unittest.TestCase):
         self.client.update_issue.assert_not_called()
         self.client.update_issue_comment.assert_not_called()
 
+    def test_qualified_open_review_prevents_premature_closure(self):
+        for link in ("example/local#1", "https://github.com/example/local/issues/1",
+                     "[#1](https://github.com/example/local/issues/1)"):
+            self.client.paginated.return_value = [pull(state="merged"), pull(8, body="Closes " + link)]
+            self.assertEqual(task_phase(self.client, REPO, 1), "review")
+
     def test_reject_foreign_ambiguous_and_incomplete_reads(self):
         for body in ("Closes org/repo#1", "Fixes #1, #2", "Closes #1\nFixes #2"):
             with self.assertRaises(ValueError):
