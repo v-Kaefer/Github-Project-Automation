@@ -23,6 +23,7 @@ from .project import (
     issue_node_id,
     list_project_fields,
     list_project_items,
+    normalized_option as normalized_option,
     option_id,
     update_single_select,
 )
@@ -374,15 +375,7 @@ def sync_parent_relationship(
         raise
 
 
-def normalized_option(value: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "", value.casefold())
-
-
 def status_option_id(field: dict[str, Any], desired: str) -> str | None:
-    desired_normalized = normalized_option(desired)
-    for option in field.get("options", []):
-        if normalized_option(str(option.get("name", ""))) == desired_normalized:
-            return str(option["id"])
     return option_id(field, desired)
 
 

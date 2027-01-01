@@ -124,7 +124,7 @@ def list_project_fields(client: GitHubClient, project_id: str) -> list[dict]:
             nodes {
               __typename
               ... on ProjectV2Field { id name dataType }
-              ... on ProjectV2SingleSelectField { id name dataType options { id name } }
+              ... on ProjectV2SingleSelectField { id name dataType options { id name color description } }
             }
           }
         }
@@ -171,22 +171,51 @@ def create_field(client: GitHubClient, project_id: str, field: dict) -> None:
 
 
 def single_select_option_inputs(existing_field: dict, desired_field: dict) -> list[dict]:
-    existing_by_name = {
-        str(option.get("name") or "").casefold(): option
-        for option in existing_field.get("options", [])
-        if option.get("name")
-    }
+    """GitHub replaces the entire option list. Keep existing identities and append only missing names."""
+    existing = existing_field.get("options")
+    if not isinstance(existing, list):
+        raise RuntimeError("Cannot reconcile an incomplete single-select option list")
+    names: set[str] = set()
     result: list[dict] = []
-    for desired_name in desired_field.get("options", []):
-        option = {"name": str(desired_name), "color": "GRAY", "description": ""}
-        current = existing_by_name.get(str(desired_name).casefold())
-        if current and current.get("id"):
-            option["id"] = str(current["id"])
-        result.append(option)
+    for option in existing:
+        if (
+            not isinstance(option, dict)
+            or not all(isinstance(option.get(key), str) and option[key].strip() for key in ("id", "name", "color"))
+            or not isinstance(option.get("description"), str)
+        ):
+            raise RuntimeError("Cannot preserve an incomplete single-select option")
+        names.add(option["name"].casefold())
+        result.append({key: option[key] for key in ("id", "name", "color", "description")})
+
+    desired = desired_field.get("options", [])
+    if not isinstance(desired, list) or not all(isinstance(name, str) and name.strip() for name in desired):
+        raise ValueError("Single-select options must be a list of non-empty names")
+    for name in desired:
+        if name.casefold() not in names:
+            result.append({"name": name, "color": "GRAY", "description": ""})
+            names.add(name.casefold())
     return result
 
 
 def update_single_select_field(client: GitHubClient, existing_field: dict, desired_field: dict) -> None:
+    options = single_select_option_inputs(existing_field, desired_field)
+    if len(options) == len(existing_field["options"]):
+        return
+
+    # A field from an earlier page may already have changed. GitHub has no
+    # conditional write for this mutation, so narrow the window and fail closed.
+    query = """
+    query($field:ID!) {
+      node(id:$field) {
+        ... on ProjectV2SingleSelectField { id name options { id name color description } }
+      }
+    }
+    """
+    field_id = existing_field["id"]
+    current = client.graphql(query, {"field": field_id}).get("node")
+    if not current or any(current.get(key) != existing_field[key] for key in ("id", "name", "options")):
+        raise RuntimeError(f"Project field '{existing_field['name']}' changed or became unavailable. Review and rerun.")
+
     mutation = """
     mutation($field:ID!, $options:[ProjectV2SingleSelectFieldOptionInput!]!) {
       updateProjectV2Field(input:{fieldId:$field,singleSelectOptions:$options}) {
@@ -194,19 +223,14 @@ def update_single_select_field(client: GitHubClient, existing_field: dict, desir
       }
     }
     """
-    client.graphql(
-        mutation,
-        {
-            "field": existing_field["id"],
-            "options": single_select_option_inputs(existing_field, desired_field),
-        },
-    )
+    response = client.graphql(mutation, {"field": field_id, "options": options})
+    updated = (response.get("updateProjectV2Field") or {}).get("projectV2Field") or {}
+    if updated.get("id") != field_id:
+        raise RuntimeError(f"Could not confirm update of field '{existing_field['name']}'. Check the Project before retrying.")
 
 
 def single_select_options_match(existing_field: dict, desired_field: dict) -> bool:
-    existing_names = [str(option.get("name") or "") for option in existing_field.get("options", [])]
-    desired_names = [str(option) for option in desired_field.get("options", [])]
-    return existing_names == desired_names
+    return len(single_select_option_inputs(existing_field, desired_field)) == len(existing_field["options"])
 
 
 def ensure_fields(client: GitHubClient, project_id: str, definition: dict, dry_run: bool = False) -> dict[str, dict]:
@@ -329,12 +353,20 @@ def milestone_from_issue(issue: dict) -> str | None:
     return match.group(1) if match else None
 
 
+def normalized_option(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", value.casefold())
+
+
 def option_id(field: dict, desired: str) -> str | None:
-    normalized = re.sub(r"[^a-z0-9]+", "", desired.lower())
-    for option in field.get("options", []):
-        if re.sub(r"[^a-z0-9]+", "", option["name"].lower()) == normalized:
-            return option["id"]
-    return None
+    # Preserved custom options can collide under the legacy punctuation-insensitive lookup.
+    options = field.get("options", [])
+    matches = [option for option in options if option["name"].casefold() == desired.casefold()]
+    if not matches:
+        normalized = normalized_option(desired)
+        if not normalized:
+            return None
+        matches = [option for option in options if normalized_option(option["name"]) == normalized]
+    return matches[0]["id"] if len(matches) == 1 else None
 
 
 def sync_issue_fields(
