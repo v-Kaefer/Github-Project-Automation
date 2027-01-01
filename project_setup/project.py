@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+from copy import deepcopy
 import json
 import os
 import re
 import urllib.parse
 
-from .github import API_BASE, GitHubClient, split_repo
+from .github import API_BASE, GitHubClient, graphql_nodes, mutate_with_readback, split_repo
 
 
 OWNER_TYPES = ("user", "organization")
@@ -127,16 +128,23 @@ def find_project(
     raise RuntimeError(f"Project v2 #{project_number} not found for {resolved_type} '{owner}'")
 
 
-def list_project_fields(client: GitHubClient, project_id: str) -> list[dict]:
+def list_project_fields(client: GitHubClient, project_id: str, *, refresh: bool = False) -> list[dict]:
+    cache = getattr(client, "schema_cache", None)
+    if isinstance(cache, dict):
+        if not refresh and project_id in cache:
+            return deepcopy(cache[project_id])
+        cache.pop(project_id, None)
     query = """
     query($project:ID!, $cursor:String) {
       node(id:$project) {
         ... on ProjectV2 {
           fields(first:100, after:$cursor) {
+            totalCount
             pageInfo { hasNextPage endCursor }
             nodes {
               __typename
               ... on ProjectV2Field { id name dataType }
+              ... on ProjectV2IterationField { id name dataType }
               ... on ProjectV2SingleSelectField { id name dataType options { id name color description } }
             }
           }
@@ -144,17 +152,18 @@ def list_project_fields(client: GitHubClient, project_id: str) -> list[dict]:
       }
     }
     """
-    fields: list[dict] = []
-    cursor = None
-    while True:
-        page = client.graphql(query, {"project": project_id, "cursor": cursor})["node"]["fields"]
-        fields.extend(field for field in page["nodes"] if field)
-        if not page["pageInfo"]["hasNextPage"]:
-            return fields
-        cursor = page["pageInfo"]["endCursor"]
+    fields = graphql_nodes(client, query, {"project": project_id}, ("node", "fields"), required=("id", "name"))
+    if len({field["name"] for field in fields}) != len(fields):
+        raise RuntimeError("Duplicate Project field name")
+    if isinstance(cache, dict):
+        cache[project_id] = deepcopy(fields)
+    return fields
 
 
 def create_field(client: GitHubClient, project_id: str, field: dict) -> None:
+    cache = getattr(client, "schema_cache", None)
+    if isinstance(cache, dict):
+        cache.pop(project_id, None)
     field_type = field.get("type")
     if field_type == "text":
         mutation = """
@@ -236,6 +245,9 @@ def update_single_select_field(client: GitHubClient, existing_field: dict, desir
       }
     }
     """
+    cache = getattr(client, "schema_cache", None)
+    if isinstance(cache, dict):
+        cache.clear()
     response = client.graphql(mutation, {"field": field_id, "options": options})
     updated = (response.get("updateProjectV2Field") or {}).get("projectV2Field") or {}
     if updated.get("id") != field_id:
@@ -272,7 +284,7 @@ def ensure_fields(client: GitHubClient, project_id: str, definition: dict, dry_r
             print(f"created field: {field['name']}")
     if dry_run or not changed:
         return existing
-    return {field["name"]: field for field in list_project_fields(client, project_id) if field.get("name")}
+    return {field["name"]: field for field in list_project_fields(client, project_id, refresh=True) if field.get("name")}
 
 
 def list_repo_issues(client: GitHubClient, repo: str, state: str = "open") -> list[dict]:
@@ -293,30 +305,32 @@ def issue_node_id(client: GitHubClient, repo: str, number: int) -> str:
     return issue["id"]
 
 
-def list_project_items(client: GitHubClient, project_id: str) -> dict[str, str]:
+def list_project_items(client: GitHubClient, project_id: str, *, include_prs: bool = False) -> dict[str, str]:
     query = """
     query($project:ID!, $cursor:String) {
       node(id:$project) {
         ... on ProjectV2 {
           items(first:100,after:$cursor) {
+            totalCount
             pageInfo { hasNextPage endCursor }
-            nodes { id content { __typename ... on Issue { id } } }
+            nodes { id content { __typename ... on Issue { id } ... on PullRequest { id } } }
           }
         }
       }
     }
     """
     result: dict[str, str] = {}
-    cursor = None
-    while True:
-        page = client.graphql(query, {"project": project_id, "cursor": cursor})["node"]["items"]
-        for item in page["nodes"]:
-            content = item.get("content")
-            if content and content.get("__typename") == "Issue":
-                result[content["id"]] = item["id"]
-        if not page["pageInfo"]["hasNextPage"]:
-            return result
-        cursor = page["pageInfo"]["endCursor"]
+    for item in graphql_nodes(client, query, {"project": project_id}, ("node", "items")):
+        content = item.get("content")
+        if "content" not in item or (content is not None and (
+            not isinstance(content, dict) or not content.get("__typename")
+        )):
+            raise RuntimeError("Incomplete Project item content")
+        if content and (content["__typename"] == "Issue" or (include_prs and content["__typename"] == "PullRequest")):
+            if not content.get("id") or content["id"] in result:
+                raise RuntimeError("Missing or duplicate Project issue ID")
+            result[content["id"]] = item["id"]
+    return result
 
 
 def add_issue_to_project(client: GitHubClient, project_id: str, issue_id: str) -> str:
@@ -325,7 +339,50 @@ def add_issue_to_project(client: GitHubClient, project_id: str, issue_id: str) -
       addProjectV2ItemById(input:{projectId:$project,contentId:$content}) { item { id } }
     }
     """
-    return client.graphql(mutation, {"project": project_id, "content": issue_id})["addProjectV2ItemById"]["item"]["id"]
+    def add() -> str:
+        response = client.graphql(mutation, {"project": project_id, "content": issue_id})
+        return response["addProjectV2ItemById"]["item"]["id"]
+
+    return mutate_with_readback(add, lambda: list_project_items(client, project_id, include_prs=True).get(issue_id))
+
+
+def _read_item_value(client: GitHubClient, item_id: str, field: dict) -> str | None:
+    query = """
+    query($item:ID!, $name:String!) {
+      node(id:$item) {
+        ... on ProjectV2Item {
+          fieldValueByName(name:$name) {
+            ... on ProjectV2ItemFieldSingleSelectValue { optionId field { ... on ProjectV2SingleSelectField { id } } }
+            ... on ProjectV2ItemFieldTextValue { text field { ... on ProjectV2Field { id } } }
+          }
+        }
+      }
+    }
+    """
+    item = client.graphql(query, {"item": item_id, "name": field["name"]}).get("node")
+    if not isinstance(item, dict) or "fieldValueByName" not in item:
+        raise RuntimeError("Incomplete Project item value response")
+    value = item["fieldValueByName"]
+    if value is None:
+        return None
+    key = "optionId" if field["dataType"] == "SINGLE_SELECT" else "text"
+    if (not isinstance(value, dict) or not isinstance(value.get(key), str)
+            or (value.get("field") or {}).get("id") != field["id"]):
+        raise RuntimeError("Incomplete or mismatched Project field value")
+    return value[key]
+
+
+def _sync_item_value(client: GitHubClient, project_id: str, item_id: str, field: dict, desired: str) -> None:
+    def matches() -> bool | None:
+        return True if _read_item_value(client, item_id, field) == desired else None
+
+    def write() -> bool:
+        update = update_single_select if field["dataType"] == "SINGLE_SELECT" else update_text
+        update(client, project_id, item_id, field["id"], desired)
+        return True
+
+    if not matches():
+        mutate_with_readback(write, matches)
 
 
 def update_single_select(client: GitHubClient, project_id: str, item_id: str, field_id: str, option_id: str) -> None:
@@ -408,11 +465,11 @@ def sync_issue_fields(
             print(f"[DRY-RUN] Would set {field_name}={value} on issue #{issue['number']}")
         elif field.get("dataType") == "SINGLE_SELECT":
             if selected := option_id(field, value):
-                update_single_select(client, project_id, item_id, field["id"], selected)
+                _sync_item_value(client, project_id, item_id, field, selected)
             else:
                 print(f"warning: option '{value}' not found for field '{field_name}'")
         elif field.get("dataType") == "TEXT":
-            update_text(client, project_id, item_id, field["id"], value)
+            _sync_item_value(client, project_id, item_id, field, value)
 
 
 def sync_project(

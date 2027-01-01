@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .manifest import load_manifest
-from .github import GitHubClient, split_repo
+from .github import GitHubClient, graphql_nodes, split_repo
 from .project import resolve_owner_type
 
 
@@ -37,36 +37,16 @@ def list_owner_projects(
     query($login:String!, $cursor:String) {{
       {resolved_type}(login:$login) {{
         projectsV2(first:100, after:$cursor) {{
+          totalCount
           pageInfo {{ hasNextPage endCursor }}
           nodes {{ id number title url }}
         }}
       }}
     }}
     """
-    projects: list[dict[str, Any]] = []
-    cursor = None
-    seen_cursors: set[str] = set()
-    while True:
-        data = client.graphql(query, {"login": owner, "cursor": cursor})
-        page = (data.get(resolved_type) or {}).get("projectsV2") or {}
-        nodes = page.get("nodes")
-        page_info = page.get("pageInfo") or {}
-        if (
-            not isinstance(page_info.get("hasNextPage"), bool)
-            or not isinstance(nodes, list)
-            or any(
-                not isinstance(project, dict) or not all(project.get(key) for key in ("id", "number", "title"))
-                for project in nodes
-            )
-        ):
-            raise RuntimeError(f"Incomplete Project v2 listing for {resolved_type} '{owner}'")
-        projects.extend(nodes)
-        if not page_info["hasNextPage"]:
-            return projects
-        cursor = page_info.get("endCursor")
-        if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
-            raise RuntimeError(f"Missing or repeated Project v2 cursor for {resolved_type} '{owner}'")
-        seen_cursors.add(cursor)
+    return graphql_nodes(
+        client, query, {"login": owner}, (resolved_type, "projectsV2"), required=("id", "number", "title")
+    )
 
 
 def resolve_project_number(

@@ -8,7 +8,8 @@ import re
 import shutil
 import subprocess
 import time
-from typing import Any
+from typing import Any, Callable, TypeVar
+from http.client import IncompleteRead
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -203,14 +204,94 @@ def split_repo(repo: str) -> tuple[str, str]:
 
 def _validate_github_api_url(url: str) -> None:
     parsed = urllib.parse.urlparse(url)
-    if parsed.scheme != "https" or parsed.hostname != "api.github.com":
+    if parsed.scheme != "https" or parsed.netloc.lower() != "api.github.com":
         raise ValueError(f"Unsupported GitHub API URL: {url}")
+
+
+T = TypeVar("T")
+
+
+def mutate_with_readback(write: Callable[[], T], readback: Callable[[], T | None]) -> T:
+    """Never replay an uncertain write. A fresh read must prove the desired state."""
+    try:
+        return write()
+    except (GitHubRequestError, TimeoutError, ConnectionError, IncompleteRead) as exc:
+        if isinstance(exc, GitHubRequestError) and exc.status != 0 and exc.status < 500:
+            raise
+        confirmed = readback()
+        if confirmed is None:
+            raise
+        return confirmed
+
+
+def graphql_nodes(
+    client: GitHubClient,
+    query: str,
+    variables: dict[str, Any],
+    path: tuple[str, ...],
+    *,
+    required: tuple[str, ...] = ("id",),
+) -> list[dict[str, Any]]:
+    """Read an entire Project connection before exposing any nodes to a writer."""
+    result: list[dict[str, Any]] = []
+    cursors: set[str] = set()
+    ids: set[str] = set()
+    cursor = None
+    total = None
+    context = ".".join(path)
+    while True:
+        page = client.graphql(query, {**variables, "cursor": cursor})
+        for key in path:
+            page = page.get(key) if isinstance(page, dict) else None
+        if not isinstance(page, dict):
+            raise RuntimeError(f"Incomplete Project connection {context}")
+        info, nodes = page.get("pageInfo"), page.get("nodes")
+        if not isinstance(info, dict) or not isinstance(info.get("hasNextPage"), bool) or not isinstance(nodes, list):
+            raise RuntimeError(f"Incomplete Project page {context}")
+        if "totalCount" in page or total is not None:
+            count = page.get("totalCount")
+            if type(count) is not int or count < 0 or (total is not None and count != total):
+                raise RuntimeError(f"Invalid or changed Project count for {context}")
+            total = count
+        for node in nodes:
+            if not isinstance(node, dict) or any(not node.get(key) for key in required):
+                raise RuntimeError(f"Incomplete Project node in {context}")
+            if "id" in node:
+                node_id = node["id"]
+                if not isinstance(node_id, str) or not node_id.strip() or node_id in ids:
+                    raise RuntimeError(f"Invalid or duplicate Project node ID in {context}")
+                ids.add(node_id)
+            result.append(node)
+        if not info["hasNextPage"]:
+            if total is not None and total != len(result):
+                raise RuntimeError(f"Incomplete Project listing for {context}")
+            return result
+        cursor = info.get("endCursor")
+        if not nodes or not isinstance(cursor, str) or not cursor.strip() or cursor in cursors:
+            raise RuntimeError(f"Missing or repeated Project cursor for {context}")
+        cursors.add(cursor)
+
+
+class _LinkedPage(list):
+    def __init__(self, items: list, link: str):
+        super().__init__(items)
+        self.link = link
 
 
 class GitHubClient:
     def __init__(self, token: str, *, source: str = ""):
         self.source = source
         self.token = token.strip()
+        self.schema_cache: dict[str, list[dict]] = {}
+        self.metrics: dict[str, int | None] = {
+            "reads": 0, "writes": 0, "retries": 0, "rate_remaining": None, "rate_reset": None,
+        }
+
+    def _record_rate(self, headers: Any) -> None:
+        for header, key in (("X-RateLimit-Remaining", "rate_remaining"), ("X-RateLimit-Reset", "rate_reset")):
+            value = headers.get(header) if headers else None
+            if isinstance(value, str) and value.isdecimal():
+                self.metrics[key] = int(value)
 
     def _headers(self, accept: str = "application/vnd.github+json") -> dict[str, str]:
         headers = {
@@ -219,15 +300,17 @@ class GitHubClient:
             "Content-Type": "application/json",
             "User-Agent": "github-project-setup",
         }
-        if self.token:
-            headers["Authorization"] = f"Bearer {self.token}"
         return headers
 
     def request_json(self, method: str, url: str, payload: Any = None, accept: str = "application/vnd.github+json") -> Any:
         normalized_method = method.upper()
         _validate_github_api_url(url)
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
-        retry_allowed = normalized_method in IDEMPOTENT_METHODS
+        retry_allowed = normalized_method in IDEMPOTENT_METHODS or (
+            normalized_method == "POST" and url == GRAPHQL_URL and isinstance(payload, dict)
+            and re.match(r"query\b", str(payload.get("query", "")).lstrip()) is not None
+        )
+        counter = "reads" if retry_allowed else "writes"
         for attempt in range(1, 6):
             request = urllib.request.Request(
                 url,
@@ -235,48 +318,86 @@ class GitHubClient:
                 headers=self._headers(accept),
                 method=normalized_method,
             )
+            if self.token:
+                request.add_unredirected_header("Authorization", f"Bearer {self.token}")
+            self.metrics[counter] += 1
+            if attempt > 1:
+                self.metrics["retries"] += 1
             try:
                 with urllib.request.urlopen(  # noqa: S310 - URL is restricted to https://api.github.com above.
                     request,
                     timeout=HTTP_TIMEOUT_SECONDS,
                 ) as response:
                     body = response.read().decode("utf-8")
-                    return json.loads(body) if body else {}
+                    headers = getattr(response, "headers", None)
+                    self._record_rate(headers)
+                    result = json.loads(body) if body else {}
+                    if isinstance(result, list) and headers and headers.get("Link"):
+                        return _LinkedPage(result, headers["Link"])
+                    return result
             except urllib.error.HTTPError as exc:
+                self._record_rate(exc.headers)
                 details = exc.read().decode("utf-8", errors="replace")
                 if retry_allowed and exc.code in RETRYABLE_HTTP_STATUS and attempt < 5:
-                    retry_after = exc.headers.get("Retry-After")
-                    wait_seconds = int(retry_after) if retry_after and retry_after.isdigit() else attempt * 2
-                    print(f"warning: GitHub returned HTTP {exc.code}; retrying read in {wait_seconds}s")
+                    retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                    wait_seconds = int(retry_after) if retry_after and retry_after.isdigit() else 2 ** attempt
+                    if wait_seconds > HTTP_TIMEOUT_SECONDS:
+                        raise GitHubRequestError(normalized_method, url, exc.code, details) from exc
                     time.sleep(wait_seconds)
                     continue
                 raise GitHubRequestError(normalized_method, url, exc.code, details) from exc
-            except urllib.error.URLError as exc:
+            except (urllib.error.URLError, TimeoutError, ConnectionError, IncompleteRead) as exc:
                 if retry_allowed and attempt < 5:
-                    wait_seconds = attempt * 2
-                    print(f"warning: GitHub read failed; retrying in {wait_seconds}s: {exc.reason}")
+                    wait_seconds = 2 ** attempt
                     time.sleep(wait_seconds)
                     continue
-                raise GitHubRequestError(normalized_method, url, 0, str(exc.reason)) from exc
+                raise GitHubRequestError(normalized_method, url, 0, str(getattr(exc, "reason", exc))) from exc
         raise RuntimeError("GitHub request exhausted retries")
 
     def paginated(self, url: str) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
+        parsed = urllib.parse.urlsplit(url)
+        params = [(k, v) for k, v in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+                  if k not in ("page", "per_page")]
+        seen_urls: set[str] = set()
+        seen_pages: set[tuple] = set()
         page = 1
+        next_url = None
         while True:
-            separator = "&" if "?" in url else "?"
-            batch = self.request_json("GET", f"{url}{separator}per_page=100&page={page}")
-            if not isinstance(batch, list):
-                raise RuntimeError(f"Expected a list from paginated GitHub endpoint: {url}")
+            query = urllib.parse.urlencode([*params, ("per_page", 100), ("page", page)])
+            target = next_url or parsed._replace(query=query).geturl()
+            _validate_github_api_url(target)
+            if target in seen_urls:
+                raise RuntimeError("Repeated GitHub REST pagination link")
+            seen_urls.add(target)
+            batch = self.request_json("GET", target)
+            if not isinstance(batch, list) or any(not isinstance(item, dict) for item in batch):
+                raise RuntimeError(f"Expected a list of objects from paginated GitHub endpoint: {url}")
+            if batch:
+                signature = tuple(item.get("id") or json.dumps(item, sort_keys=True) for item in batch)
+                if signature in seen_pages:
+                    raise RuntimeError("Repeated GitHub REST page")
+                seen_pages.add(signature)
             items.extend(batch)
-            if len(batch) < 100:
+            if isinstance(batch, _LinkedPage):
+                match = re.search(r'<([^>]+)>;\s*rel="next"', batch.link)
+                if not match:
+                    if 'rel="next"' in batch.link:
+                        raise RuntimeError("Invalid GitHub REST next link")
+                    return items
+                next_url = match[1]
+            elif next_url or len(batch) < 100:
                 return items
             page += 1
 
     def graphql(self, query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
         response = self.request_json("POST", GRAPHQL_URL, {"query": query, "variables": variables or {}})
+        if not isinstance(response, dict):
+            raise RuntimeError("Invalid GraphQL response")
         if response.get("errors"):
             raise RuntimeError(f"GraphQL error: {json.dumps(response['errors'], ensure_ascii=False)}")
+        if not isinstance(response.get("data"), dict):
+            raise RuntimeError("Missing GraphQL data")
         return response["data"]
 
     def get_issue(self, repo: str, number: int) -> dict[str, Any]:
