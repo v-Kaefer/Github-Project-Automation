@@ -2,7 +2,7 @@
 import unittest
 from unittest.mock import MagicMock, patch
 
-from live_aggregate import scope, validate_fixtures, run
+from live_aggregate import scope, validate_fixtures, run, wait_readback
 
 
 class LiveAggregateContract(unittest.TestCase):
@@ -53,3 +53,17 @@ class LiveAggregateContract(unittest.TestCase):
                                          "repository_url": "https://api.github.com/repos/" + repo,
                                          "labels": [{"name": "gpa:qa-fixture"}]} for repo, number in fixtures]
         self.assertEqual(validate_fixtures(client, fixtures), [("example/a", "1"), ("example/b", "2")])
+
+    @patch("live_aggregate.time.sleep")
+    def test_readback_waits_for_exact_state_and_never_writes(self, sleep):
+        read = MagicMock(side_effect=[{}, {"field": "old"}, {"field": "expected"}])
+        self.assertEqual(wait_readback(read, lambda row: row.get("field") == "expected", "not converged"), {"field": "expected"})
+        self.assertEqual(read.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
+
+    @patch("live_aggregate.time.sleep")
+    def test_readback_fails_when_state_never_converges(self, sleep):
+        read = MagicMock(return_value={"field": "wrong"})
+        with self.assertRaisesRegex(RuntimeError, "not converged"):
+            wait_readback(read, lambda row: row.get("field") == "expected", "not converged")
+        self.assertEqual(read.call_count, 7)

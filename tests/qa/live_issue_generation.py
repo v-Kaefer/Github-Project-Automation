@@ -6,7 +6,9 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import time
 import urllib.parse
+import uuid
 
 from project_setup.github import API_BASE, GitHubClient
 from project_setup.issues import generate_issues
@@ -29,9 +31,25 @@ def require_sandbox(repo: str) -> None:
         raise SystemExit("QA_PROJECT_SETUP_PAT is required for the manual live issue-generation test.")
 
 
+READBACK_DELAYS = (0, 1, 2, 4, 4, 4, 4)
+
+
 def issue_by_title(client: GitHubClient, repo: str, title: str) -> dict | None:
-    issues = client.paginated(f"{API_BASE}/repos/{repo}/issues?state=all&sort=created&direction=desc")
-    return next((issue for issue in issues if "pull_request" not in issue and issue.get("title") == title), None)
+    # GitHub's issue list can lag immediately after a successful creation.
+    # Poll reads only, never replay the non-idempotent create.
+    for delay in READBACK_DELAYS:
+        if delay:
+            time.sleep(delay)
+        issues = client.paginated(f"{API_BASE}/repos/{repo}/issues?state=all&sort=created&direction=desc")
+        matches = [issue for issue in issues if "pull_request" not in issue and issue.get("title") == title]
+        if len(matches) > 1:
+            raise RuntimeError(f"Ambiguous QA issue identity: {title}")
+        if matches:
+            number = matches[0].get("number")
+            if type(number) is not int or number < 1:
+                raise RuntimeError(f"Missing QA issue number: {title}")
+            return matches[0]
+    return None
 
 
 def label_by_name(client: GitHubClient, repo: str, name: str) -> dict | None:
@@ -67,7 +85,15 @@ def close_if_present(client: GitHubClient, repo: str, title: str) -> dict | None
             int(issue["number"]),
             {"state": "closed", "state_reason": "not_planned"},
         )
-    return client.get_issue(repo, int(issue["number"]))
+    for delay in READBACK_DELAYS:
+        if delay:
+            time.sleep(delay)
+        current = client.get_issue(repo, int(issue["number"]))
+        if current.get("number") != issue["number"] or current.get("title") != title:
+            raise RuntimeError(f"Unexpected QA issue identity during cleanup: {title}")
+        if current.get("state") == "closed":
+            return current
+    raise RuntimeError(f"QA issue closure did not converge: {title}")
 
 
 def main() -> int:
@@ -77,7 +103,7 @@ def main() -> int:
     args = parser.parse_args()
     require_sandbox(args.repo)
 
-    suffix = re.sub(r"[^A-Za-z0-9_.-]+", "-", args.run_id).strip("-")[:40] or "manual"
+    suffix = (re.sub(r"[^A-Za-z0-9_.-]+", "-", args.run_id).strip("-")[:28] or "manual") + "-" + uuid.uuid4().hex[:10]
     story_title = f"QA issue generator {suffix}"
     task_title = f"QA generated task {suffix}"
     client = GitHubClient(os.environ["PROJECT_SETUP_PAT"].strip())

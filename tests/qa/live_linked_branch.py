@@ -8,7 +8,7 @@ import urllib.parse
 
 from live_helpers import branch_sha, create_branch, delete_branch, sandbox_client
 from project_setup.github import API_BASE, GitHubClient
-from project_setup.linked_branch import create_linked_branch, manually_linked_pr_numbers
+from project_setup.linked_branch import create_linked_branch, ensure_linked_pull_request, manually_linked_pr_numbers
 
 
 BRANCH_PREFIX = "qa/development/"
@@ -96,6 +96,9 @@ def main() -> int:
         pr_number = int(pr["number"])
         if base_branch == default_branch:
             raise RuntimeError("Development linkage smoke must target a non-default base branch")
+        # Verify the native linked branch and explicitly reconcile the PR when GitHub
+        # does not automatically propagate that relationship to non-default PRs.
+        ensure_linked_pull_request(client, args.repo, issue_number, pr_number, head_branch, base_ref=base_branch)
         if not _wait_for_development_link(client, args.repo, issue_number, pr_number):
             raise RuntimeError(
                 f"PR #{pr_number} did not appear as a manually linked Development PR for issue #{issue_number}"
