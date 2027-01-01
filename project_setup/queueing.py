@@ -11,7 +11,7 @@ from .aggregate import fingerprint, reconcile
 from .aggregate_api import Board
 from .cross_repo import canonical_repo
 from .github import require_project_client
-from .manifest import load_manifest, validate_manifest
+from .manifest import load_manifest, read_object, validate_manifest
 
 
 def _scope(config):
@@ -66,6 +66,31 @@ def enqueue(db, config, repo, content, delivery, *, trusted=False, fork=False):
         if not conn.execute("INSERT OR IGNORE INTO deliveries VALUES (?)", (digest,)).rowcount:
             return {"status": "duplicate"}
         return _put(conn, target, repo, content)
+
+
+def route_event(db, config, envelope, delivery, *, trusted=False):
+    """Accept only a verified producer's issue or same-repository PR hint."""
+    skipped = {"status": "skipped"}
+    if trusted is not True or not isinstance(envelope, dict):
+        return skipped
+    repository = envelope.get("repository")
+    if not isinstance(repository, dict) or repository.get("fork") is not False:
+        return skipped
+    repo = canonical_repo(repository.get("full_name"))
+    if ("issue" in envelope) == ("pull_request" in envelope):
+        return skipped
+    content = envelope.get("issue", envelope.get("pull_request"))
+    if not isinstance(content, dict):
+        return skipped
+    if "pull_request" in envelope:
+        for side in ("base", "head"):
+            branch = content.get(side)
+            owner = branch.get("repo") if isinstance(branch, dict) else None
+            if not isinstance(owner, dict) or str(owner.get("full_name")).lower() != repo:
+                return skipped
+    elif "pull_request" in content or content.get("repository_url", "").lower() != f"https://api.github.com/repos/{repo}":
+        return skipped
+    return enqueue(db, config, repo, content.get("node_id"), delivery, trusted=True)
 
 
 def tick(db, config, *, interval=3600, now=None):
@@ -172,7 +197,9 @@ def process(db, config, store, *, live=False, confirm=None):
 def _command(args):
     try:
         config = load_manifest(args.config)
-        if args.operation == "enqueue":
+        if args.operation == "event":
+            result = route_event(args.db, config, read_object(args.event_path), args.delivery, trusted=args.trusted)
+        elif args.operation == "enqueue":
             result = enqueue(args.db, config, args.repo, args.content, args.delivery,
                              trusted=args.trusted, fork=args.fork)
         elif args.operation == "tick":
@@ -192,10 +219,15 @@ def _command(args):
 def register_queue(subcommands):
     queue = subcommands.add_parser("queue", help="Serialize aggregate refreshes on one trusted host")
     commands = queue.add_subparsers(dest="operation", required=True)
-    for name in ("enqueue", "tick", "process"):
+    for name in ("enqueue", "event", "tick", "process"):
         parser = commands.add_parser(name)
         parser.add_argument("--db", required=True)
         parser.add_argument("--config", default="project_setup.json")
+        if name == "event":
+            parser.add_argument("--event-path", required=True)
+            parser.add_argument("--delivery", required=True)
+            parser.add_argument("--trusted", action="store_true")
+            continue
         if name == "tick":
             parser.add_argument("--interval", type=int, default=3600)
             continue

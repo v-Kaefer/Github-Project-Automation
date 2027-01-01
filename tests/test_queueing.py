@@ -10,7 +10,7 @@ from threading import Barrier
 from unittest import TestCase
 from unittest.mock import patch
 
-from project_setup.queueing import enqueue, process, register_queue, tick
+from project_setup.queueing import enqueue, process, register_queue, route_event, tick
 
 
 class Store:
@@ -103,6 +103,21 @@ class QueueTests(TestCase):
         self.submit(delivery="older")
         self.assertEqual(self.run_job(self.run_job()["plan_id"])["writes"], 0)
         self.assertEqual(self.run_job()["status"], "idle")
+
+    def test_trusted_envelope_is_only_a_refresh_hint(self):
+        repo = {"full_name": "team/web", "fork": False}
+        pr = {"node_id": "N1", "body": "untrusted", "base": {"repo": repo}, "head": {"repo": repo}}
+        event = {"repository": repo, "pull_request": pr}
+        self.assertEqual(route_event(self.db, self.config, event, "a")["status"], "skipped")
+        pr["head"] = {"repo": {"full_name": "fork/web"}}
+        self.assertEqual(route_event(self.db, self.config, event, "a", trusted=True)["status"], "skipped")
+        self.assertFalse(self.db.exists())
+        pr["head"] = {"repo": repo}
+        self.assertEqual(route_event(self.db, self.config, event, "a", trusted=True)["status"], "queued")
+        issue = {"repository": repo, "issue": {"node_id": "N2", "repository_url": "https://api.github.com/repos/team/web"}}
+        self.assertEqual(route_event(self.db, self.config, issue, "b", trusted=True)["status"], "queued")
+        self.assertEqual(self.run_job()["pending"], 2)
+        self.assertNotIn(b"untrusted", self.db.read_bytes())
 
     def test_periodic_full_scan(self):
         for now, expected in ((10, "queued"), (14, "skipped"), (15, "coalesced")):

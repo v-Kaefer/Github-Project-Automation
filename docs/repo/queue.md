@@ -13,6 +13,11 @@ result = enqueue(db, config, repo, content_node_id, delivery_id,
                  trusted=verified, fork=is_fork)
 ```
 
+For verified Issues and Pull Request envelopes use
+`project-setup queue event --event-path event.json --delivery DELIVERY --config sandbox.json --db state/aggregate.db --trusted`.
+Only a trusted producer may assert provenance after verifying delivery. The router discards bodies
+and rejects forks or unverifiable base/head repositories. Use `enqueue` for already resolved content IDs.
+
 The return status is `skipped`, `duplicate`, `coalesced` or `queued`. The delivery ID must be stable across retries. Its digest includes the destination, normalized repository and content ID. Distinct notifications for the same pending item share a job. Delayed notifications re-read current authority. The worker rejects content that moved to another repository. Deduplication digests persist for the life of the database. Monitor disk usage.
 
 ## Example with an authorized synthetic sandbox
