@@ -39,7 +39,17 @@ class PromotionMetadata:
     milestone_conflict: str | None
 
 
+def _has_complete_labels(item: dict[str, Any]) -> bool:
+    labels = item.get("labels")
+    return isinstance(labels, list) and all(
+        isinstance(label, dict) and isinstance(label.get("name"), str) and label["name"]
+        for label in labels
+    )
+
+
 def _label_values(item: dict[str, Any], prefix: str) -> list[str]:
+    if not _has_complete_labels(item):
+        return []
     return sorted(name for name in issue_label_names(item) if name.startswith(prefix))
 
 
@@ -109,11 +119,18 @@ def sync_promotion_native_metadata(
 ) -> list[str]:
     notes: list[str] = []
 
-    if config.get("syncLabels", True):
-        prefixes = tuple(str(value) for value in config.get("labelPrefixes", []))
+    if config.get("syncLabels", True) and not _has_complete_labels(pr_issue):
+        notes.append("labels=unchanged (incomplete PR data)")
+    elif config.get("syncLabels", True):
+        # PUT replaces the full list. Only a family with a unanimous value
+        # authorizes replacing its previous value on the promotion PR.
+        prefixes = tuple(
+            prefix for prefix in config.get("labelPrefixes", [])
+            if any(label.startswith(prefix) for label in metadata.labels)
+        )
         existing = issue_label_names(pr_issue)
-        unmanaged = sorted(name for name in existing if not name.startswith(prefixes))
-        target = sorted(set(unmanaged + metadata.labels))
+        retained = {name for name in existing if not name.startswith(prefixes)}
+        target = sorted(retained.union(metadata.labels))
         if set(target) != existing:
             if dry_run:
                 print(f"[DRY-RUN] Would set promotion PR #{ctx.number} labels: {', '.join(target) or '(none)'}")
@@ -126,24 +143,25 @@ def sync_promotion_native_metadata(
         if metadata.labels:
             notes.append("labels=" + ", ".join(f"`{name}`" for name in metadata.labels))
         elif metadata.label_conflicts:
-            notes.append("labels=not synchronized (no consensus)")
+            notes.append("labels=unchanged (no consensus)")
         else:
-            notes.append("labels=none")
+            notes.append("labels=unchanged (no source labels)")
 
     if config.get("syncMilestone", True):
         current = issue_milestone_number(pr_issue)
         desired = metadata.milestone_number
-        if desired != current:
-            if dry_run:
-                print(f"[DRY-RUN] Would set promotion PR #{ctx.number} milestone to {desired or 'none'}")
-            else:
-                client.update_issue(repo, ctx.number, {"milestone": desired})
-        if desired is not None:
-            notes.append(f"milestone=`{metadata.milestone_title or f'#{desired}'}`")
-        elif metadata.milestone_conflict:
-            notes.append("milestone=cleared (no consensus)")
+        if "milestone" not in pr_issue or (pr_issue["milestone"] is not None and current is None):
+            notes.append("milestone=unchanged (incomplete PR data)")
+        elif desired is None:
+            reason = "no consensus" if metadata.milestone_conflict else "no source milestone"
+            notes.append(f"milestone=unchanged ({reason})")
         else:
-            notes.append("milestone=none")
+            if desired != current:
+                if dry_run:
+                    print(f"[DRY-RUN] Would set promotion PR #{ctx.number} milestone to {desired}")
+                else:
+                    client.update_issue(repo, ctx.number, {"milestone": desired})
+            notes.append(f"milestone=`{metadata.milestone_title or f'#{desired}'}`")
 
     if config.get("syncAssignees", True):
         current_assignees = set(issue_assignee_logins(pr_issue))

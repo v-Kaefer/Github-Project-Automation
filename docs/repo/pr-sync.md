@@ -97,7 +97,11 @@ Promotion Sync reads the validated `## Related PRs` manifest and never selects a
 3. adds/updates the promotion PR itself in Project v2;
 4. maintains stage-specific backlinks on constituent PRs.
 
-Managed label families use consensus; defaults are `type:`, `priority:`, and `test:`. A missing/conflicting value is reported rather than guessed. Milestone also requires unanimous agreement. Assignees are a deduplicated union.
+Each managed label family (`type:`, `priority:`, `test:` by default) requires
+unanimous agreement, independently of the other families. A missing or
+conflicting value leaves the current family or milestone intact. Incomplete
+target data also blocks replacement of that field. The summary records conflicts.
+Assignees are a deduplicated union.
 
 ## Project v2 resolution
 

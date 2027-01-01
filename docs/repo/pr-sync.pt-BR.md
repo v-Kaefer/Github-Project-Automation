@@ -98,7 +98,11 @@ Promotion Sync lê o manifesto validado `## Related PRs` e nunca escolhe a prime
 3. adiciona/atualiza o PR de promoção no Project v2;
 4. mantém backlinks específicos por estágio.
 
-Famílias de labels gerenciadas usam consenso; defaults: `type:`, `priority:` e `test:`. Valor ausente/conflitante é relatado, não adivinhado. Milestone também exige unanimidade. Assignees usam união deduplicada.
+Cada família de labels gerenciada (`type:`, `priority:` e `test:` por padrão)
+exige unanimidade, independentemente das outras. Um valor ausente ou divergente
+preserva a família ou o milestone atual. Dados incompletos do PR de destino
+também impedem a substituição do campo. O resumo registra os conflitos.
+O GPA reúne os responsáveis sem duplicá-los.
 
 ## Resolução do Project v2
 

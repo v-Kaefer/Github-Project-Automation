@@ -130,7 +130,7 @@ class PromotionNativeSyncTests(unittest.TestCase):
             {"assignees": ["alice", "bob"]},
         )
 
-    def test_conflict_clears_managed_labels_and_milestone(self):
+    def test_conflict_preserves_managed_labels_and_milestone(self):
         client = Mock(spec=GitHubClient)
         pr_issue = {
             "number": 65,
@@ -147,7 +147,7 @@ class PromotionNativeSyncTests(unittest.TestCase):
             milestone_conflict="related PR milestones disagree [3, 4]",
         )
 
-        sync_promotion_native_metadata(
+        notes = sync_promotion_native_metadata(
             client,
             "owner/repo",
             self.context(),
@@ -156,12 +156,37 @@ class PromotionNativeSyncTests(unittest.TestCase):
             self.config(),
         )
 
+        self.assertEqual(client.mock_calls, [])
+        self.assertIn("labels=unchanged (no consensus)", notes)
+        self.assertIn("milestone=unchanged (no consensus)", notes)
+
+    def test_only_families_with_consensus_change(self):
+        client = Mock(spec=GitHubClient)
+        pr_issue = {
+            "labels": [{"name": name} for name in ("manual", "priority:old", "test:local", "type:bug")],
+            "milestone": {"number": 3},
+        }
+        sources = [
+            {"labels": [{"name": "type:task"}, {"name": "priority:high"}]},
+            {"labels": [{"name": "type:task"}, {"name": "priority:medium"}]},
+        ]
+        metadata = aggregate_promotion_metadata(sources, self.config()["labelPrefixes"])
+        sync_promotion_native_metadata(client, "owner/repo", self.context(), pr_issue, metadata, self.config())
         client.request_json.assert_called_once_with(
             "PUT",
             "https://api.github.com/repos/owner/repo/issues/65/labels",
-            {"labels": ["keep-me"]},
+            {"labels": ["manual", "priority:old", "test:local", "type:task"]},
         )
-        client.update_issue.assert_called_once_with("owner/repo", 65, {"milestone": None})
+        client.update_issue.assert_not_called()
+
+    def test_missing_input_and_incomplete_target_never_clear_existing_metadata(self):
+        client = Mock(spec=GitHubClient)
+        current = {"labels": [{"name": "type:task"}], "milestone": {"number": 3}}
+        for sources, target in (([{}], current), ([current], {}), ([current], {"labels": [None]})):
+            with self.subTest(target=target):
+                metadata = aggregate_promotion_metadata(sources, self.config()["labelPrefixes"])
+                sync_promotion_native_metadata(client, "owner/repo", self.context(), target, metadata, self.config())
+                self.assertEqual(client.mock_calls, [])
 
     def test_promotion_pr_itself_is_added_to_project_and_statused(self):
         client = Mock(spec=GitHubClient)
