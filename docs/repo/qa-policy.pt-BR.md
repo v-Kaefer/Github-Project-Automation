@@ -19,6 +19,37 @@ As restrições são aplicadas por:
 - `.github/workflows/main-source-branch.yml`;
 - `project_setup.pr_validation.validate_branch`.
 
+## Bloqueio dos eventos de promoção
+
+A [política padrão para repositórios públicos](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)
+pode interromper `pull_request_target` antes da criação de qualquer job.
+Confira as anotações da execução em Actions, **Settings → Actions → Policies**
+e **Policy insights**. A qualidade em `pull_request` pode passar enquanto a
+validação de metadados está bloqueada. Veja o [incidente da 0.2.2](../releases/0.2.2.md#gpa-01-verification).
+
+| Workflow em `.github/workflows/` | O que validar |
+| --- | --- |
+| `qa-source-branch.yml` e `main-source-branch.yml` | Apenas metadados, sem checkout. Aceitar a origem correta do próprio repositório e rejeitar forks ou branches incorretas. |
+| `auto-label.yml` | Aplicar labels a PRs com código confiável da base. Preservar o evento independente `issues`. |
+| `pr-metadata.yml` | Executar Autofill e validação na base confiável. Somente a promoção validada de `Q.A` para `main` pode chamar QA live. |
+| `pr-sync.yml` | Verificar os eventos de ciclo de vida e o caminho via `workflow_run` após validação bem-sucedida dos metadados. Ignorar PRs sem origem confiável. |
+
+1. Mantenha a promoção suspensa. Revise as versões dos workflows ativas na
+   branch padrão, as referências de checkout, os atores permitidos, as
+   permissões do token e os segredos do ambiente. Confira quem pode escrever
+   nas branches de base e em `Q.A`.
+2. Com autorização administrativa separada, configure uma [política de eventos por workflow](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution)
+   apenas para os arquivos revisados que precisam desse evento. Preserve os
+   demais gatilhos e mantenha a restrição padrão no restante do repositório.
+   Se algum fluxo não for confiável, mantenha-o bloqueado até a revisão da arquitetura.
+3. Após aprovação, gere um novo evento de PR do próprio repositório e examine
+   todas as execuções no SHA. Exija sucesso nos jobs de qualidade, labels e
+   metadados. Confira o PR Sync correspondente. Teste os casos de rejeição em
+   sandbox autorizada e confirme que os PRs de implementação pulam o QA live.
+4. Antes da publicação, confira ambos os gates de origem e as evidências do
+   SHA exato indicadas abaixo. Se houver acesso inesperado a código ou
+   credenciais, restaure a política anterior e suspenda a promoção.
+
 ## Gate Q.A 1: validação determinística
 
 `.github/workflows/qa-validation.yml` roda em PRs e pushes destinados à branch `Q.A`.
@@ -42,16 +73,37 @@ Esse workflow não exige credenciais de escrita no GitHub. O job final `qa-gate`
 
 ## Gate Q.A 2: validação live em sandbox
 
-`.github/workflows/qa-live.yml` roda após push em `Q.A` e também pode ser disparado manualmente.
+O `pr-metadata.yml` chama o `qa-live.yml` somente após a validação de um PR
+`Q.A -> main` do próprio repositório. Um push em `Q.A` executa a validação
+determinística. A validação live não tem disparo manual independente.
 
-Ele usa um GitHub Environment chamado `qa`.
+Estas verificações dependem da revisão do workflow na base confiável. A
+`main` auditada em `d1e61e8` não comparava o SHA do checkout. Até a ativação
+da nova revisão, confira o SHA registrado no log com o do evento ou descarte
+a execução como evidência.
+
+O workflow proposto valida o número do PR, o repositório de origem e as branches.
+Antes de executar código do candidato, verifica se o checkout de
+`refs/heads/Q.A` corresponde ao SHA do PR no evento. Se a branch mudou, o
+job falha. Revise o commit exato antes de liberar o ambiente `qa`. Restrinja
+a escrita em `Q.A` a mantenedores de confiança. Conferir o SHA por si só
+não estabelece a confiança no código.
+
+O chamador concede leitura do conteúdo. O chamador repassa apenas
+`QA_PROJECT_SETUP_PAT` pelo nome. Guarde o valor exclusivamente em `qa`.
+O job reutilizável obtém a credencial
+do [próprio ambiente](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows).
 
 Configure no Environment:
 
 | Tipo | Nome | Valor |
 | --- | --- | --- |
 | Environment variable | `QA_REPOSITORY` | Repositório descartável dedicado em formato `owner/repository` |
-| Environment secret | `QA_PROJECT_SETUP_PAT` | PAT com as permissões de repositório e Project v2 necessárias pela implementação atual |
+| Environment variable | `QA_APPROVED_SHA` | SHA completo da revisão aprovada por um mantenedor antes de acessar o sandbox |
+| Environment variable | `QA_AGGREGATE_AUTHORIZED` | Valor exato `true`, após autorização das fixtures dedicadas |
+| Environment variables | `QA_AGGREGATE_REPOSITORY_A`, `QA_AGGREGATE_REPOSITORY_B` | Dois repositórios descartáveis distintos, do mesmo owner, nenhum sendo o GPA |
+| Environment variables | `QA_AGGREGATE_ISSUE_A`, `QA_AGGREGATE_ISSUE_B` | Números de issues sintéticas abertas e marcadas com `gpa:qa-fixture` |
+| Environment secret | `QA_PROJECT_SETUP_PAT` | Token dedicado ao sandbox: leitura dos repositórios de fixture; escrita em Projects de QA e escrita de Issues/labels/milestones, Contents/branches/commits e Pull requests (incluindo merge no sandbox) no `QA_REPOSITORY` |
 
 O workflow mapeia `QA_PROJECT_SETUP_PAT` para `PROJECT_SETUP_PAT` somente dentro do job live. O valor do secret nunca é impresso.
 
@@ -61,17 +113,22 @@ Para isolamento mais forte, use uma conta GitHub dedicada de Q.A/bot que seja do
 
 ### Recursos live testados
 
-Cada run cria recursos temporários com nomes únicos:
+As cinco etapas iniciais cobrem criação e sincronização de labels, milestones
+e Projects, metadados de PR, inclusão do PR de implementação no Project,
+promoção e vínculo nativo de Development. Elas criam branches, commits,
+issues e PRs descartáveis, inclusive um merge de promoção dentro do sandbox.
+Issues e PRs fechados ficam no histórico. Os testes removem branches, labels,
+milestones e Projects temporários. O sandbox original também remove recursos
+antigos por prefixo, inclusive Projects do owner com título 'QA validation ...';
+reserve esses prefixos em um owner dedicado à QA.
 
-- uma label;
-- um milestone;
-- um Project v2 com fields customizados.
-
-Para labels e milestones o fluxo é: criar -> verificar -> atualizar -> verificar -> sincronizar novamente -> confirmar que continua existindo apenas um recurso.
-
-Para Project v2, o teste cria o Project, sincroniza duas vezes, confirma que os fields não foram duplicados e relê o estado remoto.
-
-Antes de terminar, o workflow remove label, milestone e Project temporários. Falha no cleanup faz o job falhar. O nome estável do check é `qa-live-gate`.
+A sexta etapa obrigatória valida a projeção aggregate de dois repositórios
+dedicados: dry-run, aplicação inicial, no-op, preservação de campo manual,
+atualização direcionada, conflito de arquivamento e limpeza. Essa etapa
+remove apenas os Projects que ela cria e não altera as issues de fixture.
+Confira o [handoff da candidata](../releases/0.3.0rc1.md#condições-externas-de-qa-ainda-pendentes).
+Confira o `qa-live-gate` e o job separado de limpeza de deployments. Após
+cancelamento, verifique se sobraram recursos no sandbox.
 
 ## Teste manual de geração de issues
 

@@ -5,13 +5,14 @@ import os
 from pathlib import Path
 from typing import Any
 
-from .github import GitHubClient, split_repo
+from .manifest import load_manifest
+from .github import GitHubClient, graphql_nodes, split_repo
 from .project import resolve_owner_type
 
 
 def _project_definition_title(config_path: str | os.PathLike[str]) -> str | None:
     config_file = Path(config_path)
-    data = json.loads(config_file.read_text(encoding="utf-8"))
+    data = load_manifest(config_file, partial=True)
     definition_value = data.get("projectDefinitionFile")
     if not definition_value:
         return None
@@ -36,23 +37,16 @@ def list_owner_projects(
     query($login:String!, $cursor:String) {{
       {resolved_type}(login:$login) {{
         projectsV2(first:100, after:$cursor) {{
+          totalCount
           pageInfo {{ hasNextPage endCursor }}
           nodes {{ id number title url }}
         }}
       }}
     }}
     """
-    projects: list[dict[str, Any]] = []
-    cursor = None
-    while True:
-        data = client.graphql(query, {"login": owner, "cursor": cursor})
-        node = data.get(resolved_type) or {}
-        page = node.get("projectsV2") or {"nodes": [], "pageInfo": {"hasNextPage": False}}
-        projects.extend(project for project in page.get("nodes", []) if project)
-        page_info = page.get("pageInfo") or {}
-        if not page_info.get("hasNextPage"):
-            return projects
-        cursor = page_info.get("endCursor")
+    return graphql_nodes(
+        client, query, {"login": owner}, (resolved_type, "projectsV2"), required=("id", "number", "title")
+    )
 
 
 def resolve_project_number(

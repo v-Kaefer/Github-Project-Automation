@@ -41,8 +41,10 @@ class ProjectMatch:
     markers: tuple[str, ...]
 
 
-def detect_auth_status() -> AuthStatus:
-    token, source = get_token_source()
+def detect_auth_status(repo: str | None = None) -> AuthStatus:
+    token, source = get_token_source(repo, mint=False)
+    if source == "github-app-configured":
+        return AuthStatus(True, source, "Installation access was not tested")
     if token:
         return AuthStatus(True, source, f"A GitHub token is available from {source}")
     gh = get_gh_auth_status()
@@ -147,7 +149,7 @@ def run_discovery(args) -> int:
         print("Fix: pass --repo owner/repository or set GITHUB_REPOSITORY in .env.")
         return 1
 
-    auth = detect_auth_status()
+    auth = detect_auth_status(repo)
     print("==> GitHub auth")
     print(f"Configured: {'yes' if auth.configured else 'no'} ({auth.source})")
     print(f"Detail: {auth.detail}")
@@ -197,8 +199,8 @@ def run_discovery(args) -> int:
     if values["dry_run"]:
         client = GitHubClient("")
     elif values["run_project_creation"]:
-        client = require_project_client()
+        client = require_project_client(repo)
     else:
-        client = require_client()
+        client = require_client(repo)
     run_project_setup(client, repo, config, **values)
     return 0

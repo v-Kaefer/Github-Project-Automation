@@ -138,7 +138,7 @@ class ProjectSetupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary_directory:
             definition = Path(temporary_directory) / "project.json"
             definition.write_text('{"name":"Board","fields":[{"name":"Status","type":"single_select"}]}', encoding="utf-8")
-            with patch.dict(os.environ, {"PROJECT_SETUP_PAT": ""}, clear=False):
+            with patch.dict(os.environ, {"PROJECT_SETUP_AUTH": "token", "PROJECT_SETUP_ENV_FILE": str(definition.parent / "missing.env")}, clear=True):
                 output = io.StringIO()
                 with redirect_stdout(output):
                     result = main(
@@ -178,7 +178,7 @@ class ProjectSetupTests(unittest.TestCase):
                 load_env_file(env_file)
 
     def test_project_client_error_explains_pat_setup(self):
-        with patch.dict(os.environ, {"PROJECT_SETUP_PAT": "", "GITHUB_TOKEN": "token"}, clear=False):
+        with patch.dict(os.environ, {"PROJECT_SETUP_AUTH": "token", "GITHUB_TOKEN": "token"}, clear=True), patch("project_setup.github.load_env_file", return_value=None):
             with self.assertRaises(SystemExit) as context:
                 require_project_client()
         message = str(context.exception)

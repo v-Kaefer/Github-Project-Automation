@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 import platform
 import sys
 
+from .aggregate import register_aggregate
 from .auto_label import apply_auto_labels
+from .cross_repo import register_cross_repo
 from .discovery import SUPPORTED_PROJECT_TYPES, run_discovery
 from .github import (
     GitHubClient,
@@ -16,13 +19,17 @@ from .github import (
     get_token,
     get_token_source,
     load_env_file,
+    project_auth_available,
     require_client,
     require_project_client,
 )
+from .guard import register_guard
 from .installer import PROFILE_FILES, install_repository
 from .issue_milestones import sync_issue_milestones
 from .issues import generate_issues
+from .knowledge import register_knowledge
 from .labels import sync_labels
+from .manifest import describe, load_manifest, migrate, read_object, resolve_ownership
 from .milestones import sync_milestones
 from .project import (
     OWNER_TYPES,
@@ -33,6 +40,8 @@ from .project import (
 )
 from .pr_validation import upsert_validation_comment, validate_pull_request
 from .runner import load_project_setup_config, run_project_setup
+from .queueing import register_queue
+from .rulesets import apply_rulesets, plan_rulesets
 
 
 def repo_arg(value: str | None) -> str:
@@ -46,8 +55,35 @@ def repo_arg(value: str | None) -> str:
     return repository
 
 
-def optional_client() -> GitHubClient | None:
-    return GitHubClient(token) if (token := get_token()) else None
+def optional_client(repo: str) -> GitHubClient | None:
+    return GitHubClient(token) if (token := get_token(repo)) else None
+
+
+def cmd_rulesets_plan(args: argparse.Namespace) -> int:
+    repository = repo_arg(args.repo)
+    plan_rulesets(require_client(repository), repository, args.file)
+    return 0
+
+
+def cmd_rulesets_apply(args: argparse.Namespace) -> int:
+    if not args.live or not args.confirm:
+        raise SystemExit("Rulesets are never applied by default. Use --live --confirm <plan-id> after reviewing `rulesets plan`.")
+    repository = repo_arg(args.repo)
+    apply_rulesets(require_client(repository), repository, args.file, args.confirm or "")
+    return 0
+
+
+def cmd_config(args: argparse.Namespace) -> int:
+    config = load_manifest(args.config)
+    if args.config_command == "validate":
+        print(describe(config))
+    elif args.config_command == "ownership":
+        match = resolve_ownership(config, args.repo, args.project_id, args.field_id)
+        print(json.dumps({"managed": match is not None, **(match or {})}, sort_keys=True))
+    else:
+        definition = read_object(args.aggregate_file) if args.aggregate_file else None
+        print(json.dumps(migrate(config, definition), indent=2))
+    return 0
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -55,6 +91,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         args.target,
         source=args.source,
         profile=args.profile,
+        aggregate_file=args.aggregate_file,
         force=args.force,
         dry_run=args.dry_run,
     )
@@ -65,7 +102,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     config_path = Path(args.config)
     environment_path = load_env_file()
     project_pat = get_project_pat()
-    github_token, token_source = get_token_source()
+    github_token, token_source = get_token_source(os.getenv("GITHUB_REPOSITORY"), mint=False)
     gh_status = get_gh_auth_status()
     failures = 0
     owner_type_error: str | None = None
@@ -85,6 +122,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     print(f"github_repository={os.getenv('GITHUB_REPOSITORY') or 'missing'}")
     print(f"project_owner_type={project_owner_type or 'auto-detect'}")
     print(f"github_token={'configured' if github_token else 'missing'} source={token_source}")
+    print(f"github_app={'configured' if os.getenv('PROJECT_SETUP_APP_ID') else 'missing'}")
     print(f"project_setup_pat={'configured' if project_pat else 'missing'}")
     print(f"gh_cli={'installed' if gh_status.installed else 'missing'}")
     print(f"gh_auth={'valid' if gh_status.authenticated else 'invalid' if gh_status.installed else 'not-installed'}")
@@ -101,13 +139,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if gh_status.installed and not gh_status.authenticated:
         print("WARNING: GitHub CLI is installed but its authentication is invalid.")
         print("  Fix: run `gh auth login`, or continue with a valid token configured in .env.")
-    if not github_token:
+    if token_source == "github-app-configured":
+        print("INFO: GitHub App credentials configured. Installation access was not tested.")
+    elif not github_token:
         print("WARNING: no GitHub authentication is available for live repository operations.")
-        print("  Fix: set PROJECT_SETUP_PAT in .env, set GITHUB_TOKEN/GH_TOKEN, or run `gh auth login`.")
+        print("  Fix: configure the recommended GitHub App, set PROJECT_SETUP_PAT/GITHUB_TOKEN/GH_TOKEN, or run `gh auth login`.")
     if not project_pat:
-        print("INFO: PROJECT_SETUP_PAT is required only for GitHub Projects v2 creation or synchronization.")
-        print("  Setup: Settings > Developer settings > Personal access tokens > Tokens (classic).")
-        print("  Required scopes: repo and project. Save the token as PROJECT_SETUP_PAT in .env.")
+        print("INFO: GitHub App authentication is recommended for Projects v2 and governance. PROJECT_SETUP_PAT remains a fallback.")
 
     print("==> Configuration")
     print(f"config={config_path.resolve()}")
@@ -124,6 +162,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print("  Fix: correct project_setup.json and run `make doctor` again.")
         return 1
 
+    print(describe(config))
     for key in ("labelsFile", "milestonesFile", "projectDefinitionFile", "backlogManifestFile"):
         path = Path(config[key])
         exists = path.is_file()
@@ -134,10 +173,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             print(f"  Fix: create the file or update `{key}` in {config_path}.")
 
     defaults = config.get("defaults", {})
-    if defaults.get("runProjectCreation", False) and not project_pat:
+    app_available = token_source in ("github-app", "github-app-configured")
+    pat_available = project_pat and token_source != "github-app-missing"
+    if defaults.get("runProjectCreation", False) and not (app_available or pat_available):
         failures += 1
-        print("ERROR: runProjectCreation is enabled but PROJECT_SETUP_PAT is missing.")
-        print("  Fix: configure PROJECT_SETUP_PAT in .env or disable runProjectCreation until the token is ready.")
+        print("ERROR: runProjectCreation requires GitHub App credentials or PROJECT_SETUP_PAT.")
+        print("  Fix: configure the selected credential or disable runProjectCreation.")
 
     if failures:
         print(f"Doctor found {failures} blocking problem(s). No GitHub API changes were made.")
@@ -147,19 +188,22 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def cmd_labels_sync(args: argparse.Namespace) -> int:
-    sync_labels(GitHubClient("") if args.dry_run else require_client(), repo_arg(args.repo), args.file, args.dry_run)
+    repository = repo_arg(args.repo)
+    sync_labels(GitHubClient("") if args.dry_run else require_client(repository), repository, args.file, args.dry_run)
     return 0
 
 
 def cmd_milestones_sync(args: argparse.Namespace) -> int:
-    sync_milestones(GitHubClient("") if args.dry_run else require_client(), repo_arg(args.repo), args.file, args.dry_run)
+    repository = repo_arg(args.repo)
+    sync_milestones(GitHubClient("") if args.dry_run else require_client(repository), repository, args.file, args.dry_run)
     return 0
 
 
 def cmd_issues_generate(args: argparse.Namespace) -> int:
+    repository = repo_arg(args.repo)
     generate_issues(
-        None if args.dry_run else require_client(),
-        repo_arg(args.repo),
+        None if args.dry_run else require_client(repository),
+        repository,
         args.file,
         args.dry_run,
         args.link_subissues,
@@ -168,7 +212,7 @@ def cmd_issues_generate(args: argparse.Namespace) -> int:
 
 
 def cmd_project_create(args: argparse.Namespace) -> int:
-    client = GitHubClient("") if args.dry_run else require_project_client()
+    client = GitHubClient("") if args.dry_run else require_project_client(repo_arg(args.repo))
     create_project(
         client,
         repo_arg(args.repo),
@@ -181,11 +225,11 @@ def cmd_project_create(args: argparse.Namespace) -> int:
 
 def cmd_project_sync(args: argparse.Namespace) -> int:
     repository = repo_arg(args.repo)
-    if args.dry_run and not get_project_pat():
+    if args.dry_run and not project_auth_available():
         definition = load_project_definition(args.file)
         target_owner = args.owner or repository.split("/", 1)[0]
         owner_type = configured_owner_type(args.owner_type)
-        print("[DRY-RUN] Offline Project v2 preview; PROJECT_SETUP_PAT is not configured.")
+        print("[DRY-RUN] Offline Project v2 preview; selected Project credentials are unavailable.")
         print(f"- owner: {target_owner}")
         print(f"- owner type: {owner_type or 'auto-detect during authenticated execution'}")
         print(f"- project number: {args.project_number}")
@@ -194,10 +238,10 @@ def cmd_project_sync(args: argparse.Namespace) -> int:
         for field in definition.get("fields", []):
             print(f"- configured field: {field['name']} ({field['type']})")
         print("Remote Project fields, items, and issues were not queried.")
-        print("Fix: configure PROJECT_SETUP_PAT to run a remote dry-run comparison.")
+        print("Fix: configure GitHub App credentials or PROJECT_SETUP_PAT in the selected auth mode for a remote dry-run comparison.")
         return 0
     sync_project(
-        require_project_client(),
+        require_project_client(repository),
         repository,
         args.file,
         args.project_number,
@@ -210,7 +254,8 @@ def cmd_project_sync(args: argparse.Namespace) -> int:
 
 
 def cmd_issue_milestones_sync(args: argparse.Namespace) -> int:
-    sync_issue_milestones(require_client(), repo_arg(args.repo), args.clear_not_planned, args.dry_run)
+    repository = repo_arg(args.repo)
+    sync_issue_milestones(require_client(repository), repository, args.clear_not_planned, args.dry_run)
     return 0
 
 
@@ -221,7 +266,8 @@ def cmd_auto_label_apply(args: argparse.Namespace) -> int:
             "Missing GitHub event payload.\n"
             "Fix: pass --event-path <file> locally. GitHub Actions provides GITHUB_EVENT_PATH automatically."
         )
-    return apply_auto_labels(repo_arg(args.repo), event_path, args.labels_file, optional_client(), args.dry_run)
+    repository = repo_arg(args.repo)
+    return apply_auto_labels(repository, event_path, args.labels_file, optional_client(repository), args.dry_run)
 
 
 def cmd_validate_pr(args: argparse.Namespace) -> int:
@@ -238,7 +284,7 @@ def cmd_validate_pr(args: argparse.Namespace) -> int:
         repository = repo_arg(args.repo)
         if not args.pr_number:
             raise SystemExit("--comment requires --pr-number")
-        upsert_validation_comment(require_client(), repository, args.pr_number, findings)
+        upsert_validation_comment(require_client(repository), repository, args.pr_number, findings)
     return 1 if findings else 0
 
 
@@ -254,13 +300,14 @@ def cmd_apply(args: argparse.Namespace) -> int:
         "link_subissues": args.link_subissues if args.link_subissues is not None else defaults.get("linkSubissues", False),
         "owner_type": args.owner_type,
     }
+    repository = repo_arg(args.repo)
     if values["dry_run"]:
         client = GitHubClient("")
     elif values["run_project_creation"]:
-        client = require_project_client()
+        client = require_project_client(repository)
     else:
-        client = require_client()
-    run_project_setup(client, repo_arg(args.repo), config, **values)
+        client = require_client(repository)
+    run_project_setup(client, repository, config, **values)
     return 0
 
 
@@ -311,10 +358,33 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="project-setup", description="Set up and automate GitHub repositories")
     subcommands = parser.add_subparsers(dest="command", required=True)
 
+    register_aggregate(subcommands)
+    register_cross_repo(subcommands)
+    register_guard(subcommands)
+    register_queue(subcommands)
+    register_knowledge(subcommands)
+    config = subcommands.add_parser("config", help="Validate or migrate a manifest offline")
+    commands = config.add_subparsers(dest="config_command", required=True)
+    for name, help_text in (
+        ("validate", "Check structure and ownership"),
+        ("migrate", "Print upgraded JSON to stdout"),
+        ("ownership", "Resolve a source field without contacting GitHub"),
+    ):
+        command = commands.add_parser(name, help=help_text)
+        command.add_argument("--config", default=os.getenv("PROJECT_SETUP_CONFIG", "project_setup.json"))
+        if name == "migrate":
+            command.add_argument("--aggregate-file", help="Opt in using an explicit aggregate definition")
+        if name == "ownership":
+            command.add_argument("--repo", required=True)
+            command.add_argument("--project-id", required=True)
+            command.add_argument("--field-id", required=True)
+        command.set_defaults(func=cmd_config)
+
     init = subcommands.add_parser("init", help="Copy project setup tooling into a target repository")
     init.add_argument("--target", required=True)
     init.add_argument("--source")
     init.add_argument("--profile", choices=sorted(PROFILE_FILES), default="core")
+    init.add_argument("--aggregate-file", help="Required for the aggregate profile")
     init.add_argument("--force", action="store_true")
     add_execution_mode(init)
     init.set_defaults(func=cmd_init)
@@ -403,6 +473,19 @@ def build_parser() -> argparse.ArgumentParser:
     validate_pr.add_argument("--comment", action="store_true")
     validate_pr.set_defaults(func=cmd_validate_pr)
 
+    rulesets = subcommands.add_parser("rulesets", help="Plan or reconcile explicitly declared native repository rulesets")
+    rulesets_sub = rulesets.add_subparsers(dest="rulesets_command", required=True)
+    rulesets_plan = rulesets_sub.add_parser("plan", help="Read and compare rulesets without changes")
+    rulesets_plan.add_argument("--repo")
+    rulesets_plan.add_argument("--file", default="config/governance/rulesets.json")
+    rulesets_plan.set_defaults(func=cmd_rulesets_plan)
+    rulesets_apply = rulesets_sub.add_parser("apply", help="Apply a reviewed ruleset plan")
+    rulesets_apply.add_argument("--repo")
+    rulesets_apply.add_argument("--file", default="config/governance/rulesets.json")
+    rulesets_apply.add_argument("--confirm", help="Plan ID printed by `rulesets plan`")
+    rulesets_apply.add_argument("--live", action="store_true", help="Authorize the reviewed ruleset changes")
+    rulesets_apply.set_defaults(func=cmd_rulesets_apply)
+
     apply = subcommands.add_parser("apply", help="Apply configured repository setup")
     add_apply_arguments(apply)
     return parser
@@ -418,7 +501,9 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as exc:
         raise SystemExit(f"File error: {exc}") from exc
     except GitHubRequestError as exc:
-        raise SystemExit(f"GitHub API error: {exc}") from exc
+        raise SystemExit(f"GitHub API error: {exc.method} HTTP {exc.status}. Inspect permissions and state.") from None
+    except RuntimeError:
+        raise SystemExit("Operation stopped. Check access, evidence and current state before retrying.") from None
 
 
 if __name__ == "__main__":

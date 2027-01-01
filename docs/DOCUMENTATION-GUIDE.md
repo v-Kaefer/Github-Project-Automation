@@ -6,6 +6,7 @@ This guide maps the reusable configuration, workflows and operational documentat
 
 | Configuration | Purpose | Documentation |
 | --- | --- | --- |
+| `project_setup/manifest.schema.json` | Schema v1, profiles and field ownership | [Migration and ownership (pt-BR)](repo/manifest.pt-BR.md) |
 | `project_setup.json` | File paths, safe execution defaults, and `prAutomation.sync` policy | `docs/repo/project-setup-shared-tool.md`, `docs/repo/pr-sync.md`, `docs/repo/project-setup-runbook.pt-BR.md` |
 | `config/project/labels.json` | Label names, colors and descriptions | `docs/repo/project-board-policy.md` |
 | `config/project/milestones.json` | Milestone definitions | `docs/milestones/MILESTONE-TEMPLATE.md` |
@@ -38,7 +39,7 @@ The AI guide does not override project-specific conventions. Its purpose is to m
 | `.github/workflows/pr-sync.yml` | After successful Guardrails/metadata validation, synchronize linked task/PR/Project state; handle draft/closed lifecycle events | `project_setup/pr_sync.py`, `project_setup.json`, `tests/test_pr_sync.py`, `docs/repo/pr-sync.md` |
 | `.github/workflows/qa-source-branch.yml` | Metadata-only trusted gate: allow promotion into `Q.A` only from `develop` | `docs/repo/branching-policy.md`, `tests/test_qa_workflows.py` |
 | `.github/workflows/qa-validation.yml` | Run deterministic cross-platform and package Q.A gates | `tests/qa/test_cli_e2e.py`, `tests/test_makefile_env_defaults.py`, `docs/repo/qa-policy.md` |
-| `.github/workflows/qa-live.yml` | Run self-cleaning live integration tests in the protected `qa` Environment | `tests/qa/live_sandbox.py`, `docs/repo/qa-policy.md` |
+| `.github/workflows/qa-live.yml` | Check the guarded Q.A revision and run sandbox tests for same-repository promotions to `main` | `.github/workflows/pr-metadata.yml`, `tests/qa/live_*.py`, `docs/repo/qa-policy.md` |
 | `.github/workflows/qa-issue-generation.yml` | Run guarded manual non-idempotent issue-generation validation | `tests/qa/live_issue_generation.py`, `docs/repo/qa-policy.md` |
 | `.github/workflows/main-source-branch.yml` | Metadata-only trusted gate: allow promotion into `main` only from `Q.A` | `docs/repo/branching-policy.md`, `tests/test_qa_workflows.py` |
 | `.github/workflows/repo-quality.yml` | Validate this tool repository and distinguish source vs embedded target mode | `Makefile`, `scripts/validation/repo_quality.py`, `.project-setup-source`, `tests/` |

@@ -11,7 +11,14 @@ Implementation PR -> project_setup.pr_sync + PR Project membership
 Promotion PR      -> project_setup.promotion_sync
 ```
 
-Normal synchronization runs only after successful Guardrails through `workflow_run`, and each path refetches live PR state instead of relying on an Autofill-mutated webhook payload.
+After successful Guardrails, the router resolves the live PR once per `workflow_run`.
+Routing and synchronization use that same snapshot. The router skips forks and
+events without a verifiable head repository before Project discovery.
+
+`prAutomation.sync.enabled: false` disables implementation and promotion sync,
+including PR membership and backlinks. `syncProject: false` disables only Project
+discovery and updates. Autofill and Guardrails run separately. A dry-run may
+read GitHub and reports proposed changes without applying them.
 
 ## Architecture
 
@@ -90,7 +97,11 @@ Promotion Sync reads the validated `## Related PRs` manifest and never selects a
 3. adds/updates the promotion PR itself in Project v2;
 4. maintains stage-specific backlinks on constituent PRs.
 
-Managed label families use consensus; defaults are `type:`, `priority:`, and `test:`. A missing/conflicting value is reported rather than guessed. Milestone also requires unanimous agreement. Assignees are a deduplicated union.
+Each managed label family (`type:`, `priority:`, `test:` by default) requires
+unanimous agreement, independently of the other families. A missing or
+conflicting value leaves the current family or milestone intact. Incomplete
+target data also blocks replacement of that field. The summary records conflicts.
+Assignees are a deduplicated union.
 
 ## Project v2 resolution
 

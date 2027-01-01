@@ -1,22 +1,15 @@
 from __future__ import annotations
 
-import json
-
 from .github import GitHubClient
 from .issues import generate_issues
+from .manifest import load_manifest
 from .labels import sync_labels
 from .milestones import sync_milestones
 from .project import create_project
 
 
 def load_project_setup_config(path: str) -> dict:
-    with open(path, "r", encoding="utf-8") as file:
-        config = json.load(file)
-    required = ("labelsFile", "milestonesFile", "projectDefinitionFile", "backlogManifestFile")
-    missing = [key for key in required if key not in config]
-    if missing:
-        raise ValueError(f"project setup config is missing: {', '.join(missing)}")
-    return config
+    return load_manifest(path)
 
 
 def run_project_setup(

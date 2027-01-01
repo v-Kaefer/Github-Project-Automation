@@ -3,13 +3,13 @@ from __future__ import annotations
 import argparse
 import base64
 import json
-import os
 from pathlib import Path
 import re
 import tempfile
 import time
 import urllib.parse
 
+from live_helpers import branch_sha, create_branch, delete_branch, delete_project, sandbox_client
 from project_setup.github import API_BASE, GitHubClient, split_repo
 from project_setup.pr_sync_router import apply_routed_pr_sync
 from project_setup.project import create_project, ensure_fields, resolve_owner_type
@@ -18,34 +18,6 @@ from project_setup.project import create_project, ensure_fields, resolve_owner_t
 PREFIX = "QA Implementation Project "
 BRANCH_PREFIX = "qa/implementation-project/"
 TIMEOUT_SECONDS = 20.0
-
-
-def list_projects(client: GitHubClient, owner: str, owner_type: str) -> list[dict]:
-    query = f"""
-    query($login:String!, $cursor:String) {{
-      {owner_type}(login:$login) {{
-        projectsV2(first:100, after:$cursor) {{
-          pageInfo {{ hasNextPage endCursor }}
-          nodes {{ id number title }}
-        }}
-      }}
-    }}
-    """
-    result: list[dict] = []
-    cursor = None
-    while True:
-        page = client.graphql(query, {"login": owner, "cursor": cursor})[owner_type]["projectsV2"]
-        result.extend(item for item in page["nodes"] if item)
-        if not page["pageInfo"]["hasNextPage"]:
-            return result
-        cursor = page["pageInfo"]["endCursor"]
-
-
-def delete_project(client: GitHubClient, project_id: str) -> None:
-    client.graphql(
-        "mutation($project:ID!){deleteProjectV2(input:{projectId:$project}){projectV2{id}}}",
-        {"project": project_id},
-    )
 
 
 def project_statuses(client: GitHubClient, project_id: str, repo: str) -> dict[tuple[str, int], str | None]:
@@ -110,34 +82,13 @@ def wait_for_items(client: GitHubClient, project_id: str, repo: str, issue_numbe
         time.sleep(1.0)
 
 
-def ref_path(branch: str) -> str:
-    return urllib.parse.quote(f"heads/{branch}", safe="/")
-
-
-def create_branch(client: GitHubClient, repo: str, branch: str, sha: str) -> None:
-    client.request_json("POST", f"{API_BASE}/repos/{repo}/git/refs", {"ref": f"refs/heads/{branch}", "sha": sha})
-
-
-def delete_branch(client: GitHubClient, repo: str, branch: str) -> None:
-    client.request_json("DELETE", f"{API_BASE}/repos/{repo}/git/refs/{ref_path(branch)}")
-
-
-def branch_sha(client: GitHubClient, repo: str, branch: str) -> str:
-    return str(client.request_json("GET", f"{API_BASE}/repos/{repo}/git/ref/{ref_path(branch)}")["object"]["sha"])
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description="Live implementation PR Project v2 membership validation")
     parser.add_argument("--repo", required=True)
     parser.add_argument("--run-id", required=True)
     args = parser.parse_args()
-    if args.repo.casefold() == os.getenv("GITHUB_REPOSITORY", "").casefold():
-        raise SystemExit("Refusing implementation Project live test against GPA source repository")
-    token = os.getenv("PROJECT_SETUP_PAT", "").strip()
-    if not token:
-        raise SystemExit("PROJECT_SETUP_PAT is required")
 
-    client = GitHubClient(token)
+    client = sandbox_client(args.repo)
     owner, _ = split_repo(args.repo)
     owner_type = resolve_owner_type(client, owner)
     suffix = re.sub(r"[^A-Za-z0-9_.-]+", "-", args.run_id).strip("-")[:32] or "manual"
@@ -156,8 +107,7 @@ def main() -> int:
                 json.dumps({"name": project_title, "fields": [{"name": "Status", "type": "single_select", "options": ["In progress", "In review", "Done"]}]}),
                 encoding="utf-8",
             )
-            create_project(client, args.repo, str(definition), owner_type=owner_type)
-        project = next(item for item in list_projects(client, owner, owner_type) if item.get("title") == project_title)
+            project = create_project(client, args.repo, str(definition), owner_type=owner_type)
         project_id = str(project["id"])
         project_number = int(project["number"])
         ensure_fields(client, project_id, {"fields": [{"name": "Status", "type": "single_select", "options": ["In progress", "In review", "Done"]}]})

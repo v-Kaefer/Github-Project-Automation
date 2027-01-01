@@ -2,27 +2,32 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import os
+import re
 from typing import Any
 
-from .github import API_BASE, GitHubClient, split_repo
+from .lifecycle import live_event, phase, vacant_labels
+from .github import API_BASE, GitHubClient
+from .pr_project_sync import sync_pull_request_project_status
 from .pr_sync import (
     PullRequestContext,
     add_assignees,
+    add_labels,
+    upsert_sync_comment,
     context_from_event,
     is_permission_error,
+    is_same_repository,
     issue_assignee_logins,
     issue_label_names,
     issue_milestone_number,
     load_sync_config,
     project_status_for_context,
-    status_option_id,
 )
-from .project import add_issue_to_project, find_project, list_project_fields, update_single_select
 from .related_prs import (
     RELATED_PRS_MARKER,
     _promotion_link_marker,
     _render_promotion_link,
-    _upsert_comment,
+    normalize_header,
+    sections_from_body,
     is_promotion_context,
     load_related_prs_config,
     pr_numbers_from_body_sections,
@@ -39,7 +44,17 @@ class PromotionMetadata:
     milestone_conflict: str | None
 
 
+def _has_complete_labels(item: dict[str, Any]) -> bool:
+    labels = item.get("labels")
+    return isinstance(labels, list) and all(
+        isinstance(label, dict) and isinstance(label.get("name"), str) and label["name"]
+        for label in labels
+    )
+
+
 def _label_values(item: dict[str, Any], prefix: str) -> list[str]:
+    if not _has_complete_labels(item):
+        return []
     return sorted(name for name in issue_label_names(item) if name.startswith(prefix))
 
 
@@ -109,11 +124,23 @@ def sync_promotion_native_metadata(
 ) -> list[str]:
     notes: list[str] = []
 
-    if config.get("syncLabels", True):
-        prefixes = tuple(str(value) for value in config.get("labelPrefixes", []))
+    if config.get("syncLabels", True) and not _has_complete_labels(pr_issue):
+        notes.append("labels=unchanged (incomplete PR data)")
+    elif config.get("syncLabels", True) and config.get("lifecycleVersion"):
+        missing = vacant_labels(metadata.labels, issue_label_names(pr_issue), config["labelPrefixes"])
+        if missing and not dry_run:
+            add_labels(client, repo, ctx.number, missing)
+        notes.append("labels=seed empty families only")
+    elif config.get("syncLabels", True):
+        # PUT replaces the full list. Only a family with a unanimous value
+        # authorizes replacing its previous value on the promotion PR.
+        prefixes = tuple(
+            prefix for prefix in config.get("labelPrefixes", [])
+            if any(label.startswith(prefix) for label in metadata.labels)
+        )
         existing = issue_label_names(pr_issue)
-        unmanaged = sorted(name for name in existing if not name.startswith(prefixes))
-        target = sorted(set(unmanaged + metadata.labels))
+        retained = {name for name in existing if not name.startswith(prefixes)}
+        target = sorted(retained.union(metadata.labels))
         if set(target) != existing:
             if dry_run:
                 print(f"[DRY-RUN] Would set promotion PR #{ctx.number} labels: {', '.join(target) or '(none)'}")
@@ -126,24 +153,27 @@ def sync_promotion_native_metadata(
         if metadata.labels:
             notes.append("labels=" + ", ".join(f"`{name}`" for name in metadata.labels))
         elif metadata.label_conflicts:
-            notes.append("labels=not synchronized (no consensus)")
+            notes.append("labels=unchanged (no consensus)")
         else:
-            notes.append("labels=none")
+            notes.append("labels=unchanged (no source labels)")
 
     if config.get("syncMilestone", True):
         current = issue_milestone_number(pr_issue)
         desired = metadata.milestone_number
-        if desired != current:
-            if dry_run:
-                print(f"[DRY-RUN] Would set promotion PR #{ctx.number} milestone to {desired or 'none'}")
-            else:
-                client.update_issue(repo, ctx.number, {"milestone": desired})
-        if desired is not None:
-            notes.append(f"milestone=`{metadata.milestone_title or f'#{desired}'}`")
-        elif metadata.milestone_conflict:
-            notes.append("milestone=cleared (no consensus)")
+        if "milestone" not in pr_issue or (pr_issue["milestone"] is not None and current is None):
+            notes.append("milestone=unchanged (incomplete PR data)")
+        elif config.get("lifecycleVersion") and current is not None and desired != current:
+            notes.append("milestone=unchanged (existing selection)")
+        elif desired is None:
+            reason = "no consensus" if metadata.milestone_conflict else "no source milestone"
+            notes.append(f"milestone=unchanged ({reason})")
         else:
-            notes.append("milestone=none")
+            if desired != current:
+                if dry_run:
+                    print(f"[DRY-RUN] Would set promotion PR #{ctx.number} milestone to {desired}")
+                else:
+                    client.update_issue(repo, ctx.number, {"milestone": desired})
+            notes.append(f"milestone=`{metadata.milestone_title or f'#{desired}'}`")
 
     if config.get("syncAssignees", True):
         current_assignees = set(issue_assignee_logins(pr_issue))
@@ -160,39 +190,6 @@ def sync_promotion_native_metadata(
     return notes
 
 
-def list_project_content_items(client: GitHubClient, project_id: str) -> dict[str, str]:
-    query = """
-    query($project:ID!, $cursor:String) {
-      node(id:$project) {
-        ... on ProjectV2 {
-          items(first:100,after:$cursor) {
-            pageInfo { hasNextPage endCursor }
-            nodes {
-              id
-              content {
-                __typename
-                ... on Issue { id }
-                ... on PullRequest { id }
-              }
-            }
-          }
-        }
-      }
-    }
-    """
-    result: dict[str, str] = {}
-    cursor = None
-    while True:
-        page = client.graphql(query, {"project": project_id, "cursor": cursor})["node"]["items"]
-        for item in page["nodes"]:
-            content = item.get("content") or {}
-            if content.get("__typename") in {"Issue", "PullRequest"} and content.get("id"):
-                result[str(content["id"])] = str(item["id"])
-        if not page["pageInfo"]["hasNextPage"]:
-            return result
-        cursor = page["pageInfo"]["endCursor"]
-
-
 def sync_promotion_project_status(
     project_client: GitHubClient,
     repo: str,
@@ -205,55 +202,10 @@ def sync_promotion_project_status(
     owner: str | None = None,
     dry_run: bool = False,
 ) -> str:
-    if not config.get("syncProject", True):
-        return "disabled by configuration."
-
-    project_owner = owner or split_repo(repo)[0]
-    project = find_project(project_client, project_owner, project_number)
-    fields = {
-        str(field["name"]): field
-        for field in list_project_fields(project_client, str(project["id"]))
-        if field and field.get("name")
-    }
-    field_name = str(config.get("projectStatusField") or "Status")
-    status_field = fields.get(field_name)
-    if not status_field:
-        raise RuntimeError(f"Project field `{field_name}` was not found")
-
-    selected = status_option_id(status_field, desired_status)
-    if not selected:
-        available = ", ".join(str(item.get("name")) for item in status_field.get("options", []))
-        raise RuntimeError(
-            f"Project status option `{desired_status}` was not found in `{field_name}`. "
-            f"Available options: {available or '(none)'}"
-        )
-
-    pr_node = str(pr_issue.get("node_id") or "")
-    if not pr_node:
-        raise RuntimeError(f"Promotion PR #{ctx.number} has no GraphQL node id")
-    current_items = list_project_content_items(project_client, str(project["id"]))
-    item_id = current_items.get(pr_node)
-    if not item_id:
-        if dry_run:
-            print(f"[DRY-RUN] Would add promotion PR #{ctx.number} to Project v2 #{project_number}")
-            item_id = f"dry-run-pr-{ctx.number}"
-        else:
-            item_id = add_issue_to_project(project_client, str(project["id"]), pr_node)
-
-    if dry_run:
-        print(
-            f"[DRY-RUN] Would set promotion PR #{ctx.number} `{field_name}` "
-            f"to `{desired_status}` in Project v2 #{project_number}"
-        )
-    else:
-        update_single_select(
-            project_client,
-            str(project["id"]),
-            str(item_id),
-            str(status_field["id"]),
-            selected,
-        )
-    return f"promotion PR synced to `{desired_status}` in Project v2 #{project_number}."
+    return sync_pull_request_project_status(
+        project_client, repo, ctx, pr_issue, project_number, desired_status, config,
+        owner=owner, dry_run=dry_run, label="promotion PR",
+    )
 
 
 def _render_summary(
@@ -283,6 +235,25 @@ def _render_summary(
     return "\n".join(lines)
 
 
+def _local_related_pr_numbers(body: str, sections: list[str]) -> list[int]:
+    """Only the explicit reference at the start of a row is authority.
+
+    Autofill writes '- #123 - title'; titles are arbitrary text, not references.
+    Do not interpret qualified references, URLs or a second token as a local PR.
+    """
+    parsed = sections_from_body(body)
+    numbers: dict[int, None] = {}
+    for section in sections:
+        for line in parsed.get(normalize_header(section), []):
+            if not line.strip():
+                continue
+            match = re.fullmatch(r"\s*(?:[-*+]\s+)?#([1-9][0-9]{0,14})(?:\s+[-\u2013\u2014]\s+.*)?\s*", line)
+            if not match:
+                raise ValueError("Use only local #numbers in Related PRs")
+            numbers[int(match[1])] = None
+    return list(numbers)
+
+
 def apply_promotion_sync(
     client: GitHubClient,
     repo: str,
@@ -294,27 +265,37 @@ def apply_promotion_sync(
     owner: str | None = None,
     dry_run: bool = False,
 ) -> int:
+    sync_config = load_sync_config(config_path)
+    if not sync_config.get("enabled", True):
+        return 0
+    lifecycle = sync_config.get("lifecycleVersion") == 1
+    if lifecycle:
+        event = live_event(client, repo, event).payload()
     ctx = context_from_event(event, client=client, repo=repo)
-    if not is_promotion_context(ctx, config_path):
+    if not is_same_repository(ctx, repo) or not is_promotion_context(ctx, config_path):
         return 0
 
     related_config = load_related_prs_config(config_path)
-    related_numbers = pr_numbers_from_body_sections(
-        ctx.body,
-        [str(item) for item in related_config.get("bodySections", [])],
-    )
+    section_names = [str(item) for item in related_config.get("bodySections", [])]
+    related_numbers = (_local_related_pr_numbers(ctx.body, section_names) if lifecycle
+                       else pr_numbers_from_body_sections(ctx.body, section_names))
     if not related_numbers:
         print(f"Promotion Sync: PR #{ctx.number} has no Related PRs context.")
         return 1
 
-    sync_config = load_sync_config(config_path)
+    if lifecycle:
+        if ctx.number in related_numbers:
+            raise ValueError("Self-referencing promotion")
+        for number in related_numbers:
+            live_event(client, repo, {"pull_request": {"number": number}})
     related_items = [client.get_issue(repo, number) for number in related_numbers]
     metadata = aggregate_promotion_metadata(
         related_items,
         [str(value) for value in sync_config.get("labelPrefixes", [])],
     )
     pr_issue = client.get_issue(repo, ctx.number)
-    metadata_notes = sync_promotion_native_metadata(
+    cancelled = lifecycle and ctx.action == "closed" and not ctx.merged
+    metadata_notes = ["unchanged after cancellation"] if cancelled else sync_promotion_native_metadata(
         client,
         repo,
         ctx,
@@ -351,16 +332,20 @@ def apply_promotion_sync(
 
     state = "merged" if ctx.action == "closed" and ctx.merged else "planned"
     marker = _promotion_link_marker(ctx.base_ref)
-    backlink = _render_promotion_link(ctx, state)
+    if lifecycle:
+        state = "cancelled" if cancelled else phase(event["pull_request"])
+        # Concurrent promotions to one stage must not replace each other's backlinks.
+        marker = _promotion_link_marker(f"{ctx.base_ref}-{ctx.number}")
+    backlink = _render_promotion_link(ctx, state).replace(_promotion_link_marker(ctx.base_ref), marker, 1)
     for number in related_numbers:
-        _upsert_comment(client, repo, number, marker, backlink, dry_run=dry_run)
+        upsert_sync_comment(client, repo, number, backlink, marker=marker, dry_run=dry_run)
 
-    _upsert_comment(
+    upsert_sync_comment(
         client,
         repo,
         ctx.number,
-        RELATED_PRS_MARKER,
         _render_summary(ctx, state, related_numbers, metadata, metadata_notes, project_note),
+        marker=RELATED_PRS_MARKER,
         dry_run=dry_run,
     )
     return 0
