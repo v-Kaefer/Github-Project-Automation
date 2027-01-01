@@ -26,6 +26,7 @@ from .guard import register_guard
 from .installer import PROFILE_FILES, install_repository
 from .issue_milestones import sync_issue_milestones
 from .issues import generate_issues
+from .knowledge import register_knowledge
 from .labels import sync_labels
 from .manifest import describe, load_manifest, migrate, read_object, resolve_ownership
 from .milestones import sync_milestones
@@ -358,6 +359,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_aggregate(subcommands)
     register_cross_repo(subcommands)
     register_guard(subcommands)
+    register_knowledge(subcommands)
     config = subcommands.add_parser("config", help="Validate or migrate a manifest offline")
     commands = config.add_subparsers(dest="config_command", required=True)
     for name, help_text in (
