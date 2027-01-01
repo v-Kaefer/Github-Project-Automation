@@ -159,6 +159,13 @@ def get_token_source(repo: str | None = None, *, mint: bool = True) -> tuple[str
         raise ValueError("PROJECT_SETUP_AUTH must be auto, app, or token")
     workflow_token = os.environ.get("PROJECT_SETUP_TOKEN", "").strip()
     if workflow_token:
+        if mode == "app" and mint:
+            # This endpoint requires an installation token. Never fall back to a PAT.
+            installation = GitHubClient(workflow_token).request_json(
+                "GET", f"{API_BASE}/installation/repositories?per_page=1"
+            )
+            if not isinstance(installation, dict) or not installation.get("repositories"):
+                raise ValueError("Unverified installation credential")
         return workflow_token, "github-app" if mode == "app" else "PROJECT_SETUP_TOKEN"
     if mode in {"auto", "app"} and app_is_configured():
         if not mint:

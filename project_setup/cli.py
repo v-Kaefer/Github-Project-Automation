@@ -500,7 +500,9 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as exc:
         raise SystemExit(f"File error: {exc}") from exc
     except GitHubRequestError as exc:
-        raise SystemExit(f"GitHub API error: {exc}") from exc
+        raise SystemExit(f"GitHub API error: {exc.method} HTTP {exc.status}. Inspect permissions and state.") from None
+    except RuntimeError:
+        raise SystemExit("Operation stopped. Check access, evidence and current state before retrying.") from None
 
 
 if __name__ == "__main__":

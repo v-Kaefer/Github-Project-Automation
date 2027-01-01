@@ -70,7 +70,15 @@ class GitHubClientTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 require_project_client("org/repo")
 
-    def test_app_respects_project_opt_out_in_combined_router(self):
+    def test_disguised_workflow_credential_fails_before_any_write(self):
+        env = {"PROJECT_SETUP_AUTH": "app", "PROJECT_SETUP_TOKEN": "mock", "PROJECT_SETUP_PAT": "fallback"}
+        with patch.dict("os.environ", env, clear=True), patch.object(GitHubClient, "request_json", return_value={}) as api:
+            with self.assertRaisesRegex(ValueError, "Unverified"):
+                get_token_source("org/repo")
+            api.assert_called_once_with("GET", f"{API_BASE}/installation/repositories?per_page=1")
+
+    @patch.object(GitHubClient, "request_json", return_value={"repositories": [{"id": 1}]})
+    def test_app_respects_project_opt_out_in_combined_router(self, installation):
         from project_setup import pr_sync_router as router
         env = {"PROJECT_SETUP_AUTH": "app", "PROJECT_SETUP_TOKEN": "mock"}
         with patch.dict("os.environ", env, clear=True), patch.object(router, "get_project_pat") as pat, patch.object(
@@ -82,7 +90,8 @@ class GitHubClientTests(unittest.TestCase):
             self.assertIsNone(route.call_args.kwargs["project_client"])
             pat.assert_not_called()
 
-    def test_app_is_reused_by_sync_router(self):
+    @patch.object(GitHubClient, "request_json", return_value={"repositories": [{"id": 1}]})
+    def test_app_is_reused_by_sync_router(self, installation):
         from project_setup import pr_sync_router as router
         env = {"PROJECT_SETUP_AUTH": "app", "PROJECT_SETUP_TOKEN": "mock"}
         with patch.dict("os.environ", env, clear=True), patch.object(router, "get_project_pat") as pat, patch.object(
@@ -94,7 +103,8 @@ class GitHubClientTests(unittest.TestCase):
             self.assertIs(route.call_args.args[0], route.call_args.kwargs["project_client"])
             pat.assert_not_called()
 
-    def test_workflow_app_token_is_preferred_without_private_key_material(self):
+    @patch.object(GitHubClient, "request_json", return_value={"repositories": [{"id": 1}]})
+    def test_workflow_app_token_is_preferred_without_private_key_material(self, installation):
         with patch.dict("os.environ", {"PROJECT_SETUP_AUTH": "app", "PROJECT_SETUP_TOKEN": "short-lived-token"}, clear=True):
             token, source = get_token_source("owner/repository")
         self.assertEqual(token, "short-lived-token")

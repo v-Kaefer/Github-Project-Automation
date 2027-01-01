@@ -40,8 +40,6 @@ class Board:
 
     def verify(self, spec):
         # Confirm that the same principal can see every repository before interpreting absence.
-        if self.client.source == "github-app":
-            self.client.request_json("GET", f"{API_BASE}/installation/repositories?per_page=1")
         for source in spec["sources"]:
             for repo in source["repositories"]:
                 visible = self.client.request_json("GET", f"{API_BASE}/repos/{repo}")
