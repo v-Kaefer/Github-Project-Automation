@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from .github import GitHubClient
-from .issues import generate_issues
+from .issues import generate_issues, validate_backlog
 from .manifest import load_manifest
 from .labels import sync_labels
 from .milestones import sync_milestones
@@ -25,6 +25,8 @@ def run_project_setup(
     link_subissues: bool,
     owner_type: str | None = None,
 ) -> None:
+    if run_issue_generation:
+        validate_backlog(config["backlogManifestFile"])
     if run_labels:
         print("==> Sync labels")
         sync_labels(client, repo, config["labelsFile"], dry_run=dry_run)
