@@ -22,6 +22,7 @@ from .github import (
     require_client,
     require_project_client,
 )
+from .guard import register_guard
 from .installer import PROFILE_FILES, install_repository
 from .issue_milestones import sync_issue_milestones
 from .issues import generate_issues
@@ -356,6 +357,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     register_aggregate(subcommands)
     register_cross_repo(subcommands)
+    register_guard(subcommands)
     config = subcommands.add_parser("config", help="Validate or migrate a manifest offline")
     commands = config.add_subparsers(dest="config_command", required=True)
     for name, help_text in (
